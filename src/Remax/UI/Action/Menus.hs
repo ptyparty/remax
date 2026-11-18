@@ -303,6 +303,7 @@ spaceMenuEntries =
   , ("w", "toggle ignore whitespace", Settings.toggleIgnoreWs)
   , ("W", "toggle soft wrap", Settings.toggleSoftWrap)
   , ("u", "resolve or unresolve the thread, or resolve the note here", resolveOrUnnote)
+  , ("U", "unmark: take the verdicts off the selection", VerdictAction.clearVerdictBySelection)
   , ("h", "make this hunk current", Nav.setCurrentHunkHere)
   , ("r", "revert hunk to base", VerdictAction.revertTarget)
   , ("a", "alternate file", Open.gotoAltFile)
