@@ -476,7 +476,7 @@ mkAttrMap mth =
       , (importanceAttr Store.Low, fgOf (chFaint ch))
       , (importanceAttr Store.Middle, fgOf inkMidBlue)
       , (importanceAttr Store.High, fgOf inkGold)
-      , (importanceAttr Store.Critical, fgOf (chRemoved ch) `V.withStyle` V.bold)
+      , (importanceAttr Store.Critical, fgOf (mixOr 0.35 (chRemoved ch) (chMuted ch) (chRemoved ch)))
       , (noteInlineAttr, fgOf inkLavender)
       , (replyInlineAttr, fgOf inkMidBlue)
       , (agentInlineAttr, fgOf inkTeal)

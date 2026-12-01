@@ -472,7 +472,7 @@ importanceInk :: Int -> RowPaint -> Store.Importance -> V.Image
 importanceInk paneWidth paint level =
   let
     attr = Ink.penFor (rpPens paint) (Attrs.importanceAttr level)
-    body = T.replicate (rpNumW paint + 4) " " <> T.singleton (Verdict.importanceGlyph level) <> " " <> Store.importanceText level
+    body = T.replicate (rpNumW paint + 4) " " <> "\8595 " <> Store.importanceText level <> " \8595"
   in
     Ink.spanInk
       paneWidth

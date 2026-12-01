@@ -150,8 +150,9 @@ another file is picked up when you visit it.
   `:walk pending|unresolved|tour|all` names one outright.
   When an agent has rated the hunks by importance (see *Rating hunks by
   importance*), each tray row carries a bar after its mark — `▁` low,
-  `▃` middle, `▅` high, `▇` critical. In the body the same bar and
-  level label sit on a row above the hunk, and the divider along the
+  `▃` middle, `▅` high, `▇` critical. In the body the level sits
+  between two arrows on a row above the hunk (`↓ critical ↓`), and the
+  divider along the
   changed lines of every hunk but the current one takes the level's
   colour. `Space I` narrows the walk
   further, on top of whichever walk is on: critical only → high and
