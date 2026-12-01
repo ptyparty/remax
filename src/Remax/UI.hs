@@ -58,6 +58,7 @@ import System.Timeout qualified as Timeout
 data Startup = Startup
   { suConn :: SQLite.Connection
   , suVerdicts :: Map.Map T.Text Store.Verdict
+  , suImportance :: Map.Map T.Text Store.Importance
   , suHighlighters :: TS.HighlighterTable
   , suThreads :: Map.Map T.Text [Store.Post]
   , suWork :: Conv.OwnWork
@@ -143,6 +144,7 @@ loadStartup mode root = do
   -- written any more
   Store.setComposing conn (T.pack root) False
   verdicts <- Store.loadVerdicts conn (T.pack root)
+  importance0 <- Store.loadImportance conn (T.pack root)
   hls <- TS.initHighlighters
   threads0 <- Store.loadThreads conn (T.pack root)
   work0 <- WorkModel.loadFor conn root mode
@@ -165,6 +167,7 @@ loadStartup mode root = do
     Startup
       { suConn = conn
       , suVerdicts = verdicts
+      , suImportance = importance0
       , suHighlighters = hls
       , suThreads = threads0
       , suWork = work0
@@ -229,6 +232,8 @@ initialState startup mode pullMeta root roots story watchMode dirWatch clip alre
     , Types.stAttrs = Attrs.mkAttrMap (suTheme startup)
     , Types.stHls = suHighlighters startup
     , Types.stWalk = Types.WalkPending
+    , Types.stImportance = suImportance startup
+    , Types.stImportanceFloor = Types.AnyImportance
     , Types.stFileScope = Git.VisibleFiles
     , Types.stRebase = suRebase startup
     , Types.stWritten = Set.empty

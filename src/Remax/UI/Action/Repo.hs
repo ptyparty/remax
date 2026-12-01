@@ -48,6 +48,7 @@ currentPlace st = do
         , Types.rpFile = Types.fvPath fv
         , Types.rpHunk = Types.stCurH st
         , Types.rpWalk = Types.stWalk st
+        , Types.rpImportanceFloor = Types.stImportanceFloor st
         , Types.rpOpened = Types.stOpened st
         , Types.rpAnchor = Types.stAnchor st
         }
@@ -92,6 +93,7 @@ arriveReporting failed arrival = do
           let
             work = do
               verdicts <- Store.loadVerdicts conn (T.pack target)
+              importance <- Store.loadImportance conn (T.pack target)
               threads <- Store.loadThreads conn (T.pack target)
               own <- WorkModel.loadFor conn target mode
               groups <- Store.loadNoteGroups conn (T.pack target)
@@ -111,7 +113,7 @@ arriveReporting failed arrival = do
               -- and the rest of it in the background, so the first change in a
               -- directory nothing is changed in yet is noticed here too
               Watch.watchTracked (Types.stWatch st) target
-              pure (verdicts, threads, own, groups, rebase, branch, headAt, files, tour)
+              pure (verdicts, threads, own, groups, rebase, branch, headAt, files, tour, importance)
           Jobs.startJob ("opening " <> T.pack (FilePath.takeFileName target)) work $ \outcome ->
             case outcome of
               Left err -> Jobs.jobFailed "opening" err >> failed ("opening " <> T.pack (FilePath.takeFileName target) <> " failed: " <> err)
@@ -143,11 +145,12 @@ arriveAt ::
   , Maybe (T.Text, T.Text)
   , [Types.FileView]
   , [Store.TourStep]
+  , Map.Map T.Text Store.Importance
   ) ->
   Brick.EventM Types.Name Types.St ()
 arriveAt target remembered saved mode passId loaded = do
   let
-    (verdicts, threads, own, groups, rebase, branch, headAt, files, tour) = loaded
+    (verdicts, threads, own, groups, rebase, branch, headAt, files, tour, importance) = loaded
   State.modify $ \s ->
     WorkModel.withConversations . Tour.installTour tour $
       s
@@ -186,6 +189,8 @@ arriveAt target remembered saved mode passId loaded = do
         , Types.stAnchor = maybe Nothing Types.rpAnchor remembered
         , Types.stOpened = maybe Set.empty Types.rpOpened remembered
         , Types.stWalk = maybe (Types.stWalk s) Types.rpWalk remembered
+        , Types.stImportance = importance
+        , Types.stImportanceFloor = maybe Types.AnyImportance Types.rpImportanceFloor remembered
         , Types.stGrepNav = Nothing
         , Types.stCmdFiles = []
         , Types.stCmdDirs = []

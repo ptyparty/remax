@@ -11,6 +11,9 @@ module Remax.UI.Core.Verdict
   , runPending
   , runUnresolved
   , walkAllows
+  , runImportance
+  , importanceAllows
+  , importanceGlyph
   , runMark
   , recountFile
   , recountIn
@@ -113,11 +116,33 @@ runUnresolved verdicts threads r =
 
 walkAllows :: Types.St -> DiffModel.Run -> Bool
 walkAllows st r =
+  walkFilterAllows st r && (Types.stWalk st == Types.WalkTour || importanceAllows st r)
+
+runImportance :: Types.St -> DiffModel.Run -> Maybe Store.Importance
+runImportance st r = Store.importanceOf (Types.stImportance st) (DiffModel.runKeys r)
+
+importanceAllows :: Types.St -> DiffModel.Run -> Bool
+importanceAllows st r =
+  case (Types.stImportanceFloor st, runImportance st r) of
+    (Types.AnyImportance, _) -> True
+    (_, Nothing) -> True
+    (Types.AtLeast threshold, Just level) -> level >= threshold
+
+walkFilterAllows :: Types.St -> DiffModel.Run -> Bool
+walkFilterAllows st r =
   case Types.stWalk st of
     Types.WalkAll -> True
     Types.WalkPending -> runPending (Types.stVerdicts st) r
     Types.WalkUnresolved -> runUnresolved (Types.stVerdicts st) (Types.stThreads st) r
     Types.WalkTour -> any (`Map.member` Types.stTourKeys st) (DiffModel.runKeys r)
+
+importanceGlyph :: Store.Importance -> Char
+importanceGlyph level =
+  case level of
+    Store.Low -> '\9601'
+    Store.Middle -> '\9603'
+    Store.High -> '\9605'
+    Store.Critical -> '\9607'
 
 runMark :: Map.Map T.Text Store.Verdict -> DiffModel.Run -> Char
 runMark m r =

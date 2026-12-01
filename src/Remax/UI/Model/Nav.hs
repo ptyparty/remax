@@ -328,10 +328,14 @@ planRun st d =
       )
     -- name whichever filter emptied the list, so an empty walk is never
     -- mistaken for a finished review
-    emptyMsg = case Types.stWalk st of
+    walkEmpty = case Types.stWalk st of
       Types.WalkUnresolved -> "nothing outstanding"
       Types.WalkTour -> "no tour steps here"
       _ -> "no pending hunks left"
+    emptyMsg = case (Types.stWalk st, Types.stImportanceFloor st) of
+      (Types.WalkTour, _) -> walkEmpty
+      (_, Types.AnyImportance) -> walkEmpty
+      (_, Types.AtLeast level) -> walkEmpty <> " among hunks shown at " <> Store.importanceText level <> " importance or above"
   in
     case (NEL.nonEmpty pairs, Types.stWalk st) of
       (Nothing, _) -> RunEmpty emptyMsg

@@ -4,6 +4,8 @@
 module Remax.UI.Action.Verdicts
   ( cycleWalkFilter
   , setWalkFilter
+  , cycleImportanceFloor
+  , setImportanceFloor
   , resumeTour
   , gotoTourStep
   , askTour
@@ -68,6 +70,24 @@ setWalkFilter chosen = do
     _ -> do
       State.modify (\s -> s {Types.stWalk = chosen, Types.stMsg = walkMsg chosen})
       Nav.scrollTrayToCurrent
+
+cycleImportanceFloor :: Brick.EventM Types.Name Types.St ()
+cycleImportanceFloor = do
+  st <- State.get
+  setImportanceFloor (Types.nextImportanceFloor (Types.stImportanceFloor st))
+
+setImportanceFloor :: Types.ImportanceFloor -> Brick.EventM Types.Name Types.St ()
+setImportanceFloor chosen = do
+  st <- State.get
+  let
+    rated = any (Maybe.isJust . Verdict.runImportance st . snd) (Verdict.allRunsInOrder st)
+    msg = case (chosen, rated, Types.stWalk st) of
+      (Types.AnyImportance, _, _) -> "hunks of any importance"
+      (Types.AtLeast _, False, _) -> "no hunk here is rated yet, so every hunk still shows"
+      (Types.AtLeast level, True, Types.WalkTour) -> Store.importanceText level <> " importance or above once you leave the tour"
+      (Types.AtLeast level, True, _) -> Store.importanceText level <> " importance or above, and hunks nobody has rated"
+  State.modify (\s -> s {Types.stImportanceFloor = chosen, Types.stMsg = msg})
+  Nav.scrollTrayToCurrent
 
 resumeTour :: Brick.EventM Types.Name Types.St ()
 resumeTour = do
@@ -459,7 +479,7 @@ advanceToPending = do
             Nothing -> ordered
       _ ->
         let
-          (upToHere, afterHere) = break (> here) (map fst (Verdict.allRunsInOrder st))
+          (upToHere, afterHere) = break (> here) (map fst (filter (Verdict.importanceAllows st . snd) (Verdict.allRunsInOrder st)))
         in
           afterHere ++ upToHere
     unvisited = filter (Verdict.pairUnvisited st) wrapped
@@ -469,16 +489,20 @@ advanceToPending = do
       Nav.parkAnchor f h
       Monad.when (Types.stWalk st == Types.WalkTour) $
         State.modify (\s -> s {Types.stTourLast = Just (f, h)})
-    [] ->
-      State.modify
-        ( \s ->
-            s
-              { Types.stMsg =
-                  "All hunks have verdicts — "
-                    <> Types.quitKeys (Config.cfgKeys (Types.stConfig s))
-                    <> " to quit."
-              }
-        )
+    [] -> case (Types.stWalk st, Types.stImportanceFloor st) of
+      (walk, Types.AtLeast level)
+        | walk /= Types.WalkTour ->
+            Types.setMsg ("Every hunk at " <> Store.importanceText level <> " importance or above has a verdict \8212 :importance any shows the rest.")
+      _ ->
+        State.modify
+          ( \s ->
+              s
+                { Types.stMsg =
+                    "All hunks have verdicts — "
+                      <> Types.quitKeys (Config.cfgKeys (Types.stConfig s))
+                      <> " to quit."
+                }
+          )
 
 -- Write the buffer through to the working file. remax writes eagerly —
 -- a normal-mode edit and Esc from insert both land here — which a

@@ -87,6 +87,7 @@ commandTable =
   , ("pr", ArgPull, "open pull request N on its page, in edit mode if it is yours and checked out; bare :pr picks one; :pr commits walks its commits; :pr edit opens it in a worktree of its own, :pr review returns")
   , ("submit", NoArg, "send every pending comment and reply to GitHub as one review")
   , ("walk", ArgText, "which hunks ] and [ visit: " <> T.intercalate " | " (map Types.walkLabel Types.walkCycle))
+  , ("importance", ArgText, "show hunks rated at least this important, and unrated ones: " <> T.intercalate " | " (map Types.importanceFloorLabel Types.importanceFloorCycle))
   , ("tour", ArgText, "back on the tour; :tour N goes to stop N, :tour list shows the stops, :tour show NAME opens a kept tour by name, :tour ask TEXT requests one, :tour play [SECONDS] walks its unreviewed hunks on a timer until Esc or q")
   , ("tours", NoArg, "every tour kept for this repository; \9166 opens one's view and starts it")
   , ("follow", NoArg, "follow edits: each change to a file on disk takes you to it (again to stop)")
@@ -134,6 +135,7 @@ cmdCandidates st input =
       ["pr"] -> prefixed ["commits", "edit", "review"]
       ["tour"] -> prefixed ["list", "ask", "show", "play", "stop"]
       ["walk"] -> prefixed (map Types.walkLabel Types.walkCycle)
+      ["importance"] -> prefixed (map Types.importanceFloorLabel Types.importanceFloorCycle)
       [cmd] -> case argKindOf cmd of
         Just ArgRef -> prefixed ("branch" : Types.stCmdRefs st)
         Just ArgMode -> prefixed modeNames
@@ -254,6 +256,8 @@ runCommand input =
     ("tour" : "show" : rest@(_ : _)) -> PickerAction.showTourNamed (T.unwords rest)
     ["tour", n] | Just k <- lineAddress n -> VerdictAction.gotoTourStep k
     ["walk", which] -> setWalkNamed which
+    ["importance"] -> VerdictAction.cycleImportanceFloor
+    ["importance", which] -> setImportanceNamed which
     ["resolve"] -> NoteAction.unnoteCmd
     ["resolve", "all"] -> Conversation.resolveAllAnswered
     ["accept", path] -> VerdictAction.acceptPath path
@@ -301,6 +305,7 @@ agentCommands =
   , "grep"
   , "uses"
   , "walk"
+  , "importance"
   , "tour"
   , "tours"
   , "feedback"
@@ -321,6 +326,12 @@ setWalkNamed which =
   case filter ((== which) . Types.walkLabel) Types.walkCycle of
     (chosen : _) -> VerdictAction.setWalkFilter chosen
     [] -> Types.setMsg ("walk = " <> T.intercalate " | " (map Types.walkLabel Types.walkCycle))
+
+setImportanceNamed :: T.Text -> Brick.EventM Types.Name Types.St ()
+setImportanceNamed which =
+  case filter ((== which) . Types.importanceFloorLabel) Types.importanceFloorCycle of
+    (chosen : _) -> VerdictAction.setImportanceFloor chosen
+    [] -> Types.setMsg ("importance = " <> T.intercalate " | " (map Types.importanceFloorLabel Types.importanceFloorCycle))
 
 switchRepoNamed :: T.Text -> Brick.EventM Types.Name Types.St ()
 switchRepoNamed name = do

@@ -267,13 +267,24 @@ fileHeader st fv =
       Types.WalkUnresolved -> [seg Attrs.headerRebaseAttr "unresolved only"]
       Types.WalkTour -> [seg Attrs.headerRebaseAttr (tourPosition st)]
       _ -> []
+    floorSeg = case Types.stImportanceFloor st of
+      _ | Types.stWalk st == Types.WalkTour -> []
+      Types.AtLeast level
+        | level == maxBound -> [seg Attrs.headerRebaseAttr (Store.importanceText level <> " only")]
+        | otherwise -> [seg Attrs.headerRebaseAttr (Store.importanceText level <> "+ only")]
+      Types.AnyImportance -> []
     followSeg = case Types.stFollow st of
       Types.FollowEdits -> [seg Attrs.headerRebaseAttr "following edits"]
       Types.FollowOff -> []
+    levelSeg = case Types.safeIdx rs h >>= Verdict.runImportance st of
+      Just level -> [seg (Attrs.importanceAttr level) (T.singleton (Verdict.importanceGlyph level) <> " " <> Store.importanceText level)]
+      Nothing -> []
   in
     deletedSeg
       ++ walkSeg
+      ++ floorSeg
       ++ followSeg
+      ++ levelSeg
       ++ [seg Attrs.headerCountAttr ("hunk " <> Types.tshow shownH <> "/" <> Types.tshow (length rs))]
       ++ fileCount
       ++ [seg Attrs.headerCountAttr (pendingSeg st fv)]

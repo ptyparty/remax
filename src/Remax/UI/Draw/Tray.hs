@@ -139,6 +139,10 @@ trayHunkImage st pens width fi hi r rawDecl =
     rowPens = if current then Ink.penUnder Attrs.floatSelAttr pens else pens
     mark = Verdict.runMark (Types.stVerdicts st) r
     noted = any (`Map.member` Types.stThreads st) (DiffModel.runKeys r)
+    importanceImg left =
+      case Verdict.runImportance st r of
+        Just level -> Ink.inkT left (Ink.penFor rowPens (Attrs.importanceAttr level)) (T.singleton (Verdict.importanceGlyph level))
+        Nothing -> Ink.inkT left (Ink.penPlain rowPens) " "
   in
     Ink.fitRow (Ink.penPlain rowPens) width $
       Ink.spanInk
@@ -148,6 +152,7 @@ trayHunkImage st pens width fi hi r rawDecl =
               then Ink.inkT left (Ink.penFor rowPens Attrs.floatSelBarAttr) "\9614 "
               else Ink.inkT left (Ink.penPlain rowPens) "  "
         , \left -> Ink.inkT left (Ink.penFor rowPens (markAttrFor mark)) (T.singleton mark)
+        , importanceImg
         , \left -> Ink.inkT left (Ink.penPlain rowPens) (" :" <> Types.tshow (DiffModel.runAnchor r + 1))
         , \left -> Ink.inkT left (Ink.penFor rowPens Attrs.trayDeclAttr) decl
         , \left -> if noted then Ink.inkT left (Ink.penFor rowPens Attrs.noteInlineAttr) " \8801" else V.emptyImage

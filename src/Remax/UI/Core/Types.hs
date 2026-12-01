@@ -37,6 +37,10 @@ module Remax.UI.Core.Types
   , walkCycle
   , walkLabel
   , nextWalkFilter
+  , ImportanceFloor (..)
+  , importanceFloorCycle
+  , importanceFloorLabel
+  , nextImportanceFloor
   , PopupPurpose (..)
   , NotePlan (..)
   , NoteChoice (..)
@@ -298,6 +302,7 @@ data RepoPlace = RepoPlace
   , rpFile :: FilePath
   , rpHunk :: Int
   , rpWalk :: WalkFilter
+  , rpImportanceFloor :: ImportanceFloor
   , rpOpened :: Set.Set FilePath
   , rpAnchor :: Maybe Anchor
   }
@@ -370,6 +375,24 @@ nextWalkFilter w =
     WalkUnresolved -> WalkTour
     WalkTour -> WalkAll
     WalkAll -> WalkPending
+
+data ImportanceFloor = AnyImportance | AtLeast Store.Importance
+  deriving (Eq)
+
+importanceFloorCycle :: [ImportanceFloor]
+importanceFloorCycle = AnyImportance : map AtLeast (reverse (drop 1 Store.importanceLevels))
+
+importanceFloorLabel :: ImportanceFloor -> T.Text
+importanceFloorLabel threshold =
+  case threshold of
+    AnyImportance -> "any"
+    AtLeast level -> Store.importanceText level
+
+nextImportanceFloor :: ImportanceFloor -> ImportanceFloor
+nextImportanceFloor threshold =
+  case dropWhile (/= threshold) importanceFloorCycle of
+    (_ : next : _) -> next
+    _ -> AnyImportance
 
 data PopupPurpose
   = NoteOn NotePlan
@@ -624,6 +647,8 @@ data St = St
   , stAttrs :: Brick.AttrMap
   , stHls :: TS.HighlighterTable
   , stWalk :: WalkFilter -- which hunks ]/[ and the tray admit
+  , stImportance :: Map.Map T.Text Store.Importance
+  , stImportanceFloor :: ImportanceFloor
   , stFileScope :: Git.FileScope -- does the file dialog list ignored files too
   , stRebase :: Maybe Git.RebaseStatus -- a paused rebase the session is following
   , stWritten :: Set.Set FilePath -- files written since the last commit-shaped action

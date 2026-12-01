@@ -74,6 +74,7 @@ data Cmd
   | Attend
   | Watch WatchOptions
   | Hunks [String]
+  | Rank [String]
   | TourBegin [String]
   | TourStep [String]
   | TourClear [String]
@@ -145,6 +146,7 @@ main = do
         Attend -> attend
         Watch options -> watch options
         Hunks rest -> hunks rest
+        Rank rest -> rank rest
         TourBegin rest -> tourBegin rest
         TourStep rest -> tourStep rest
         TourClear rest -> tourClear rest
@@ -282,6 +284,11 @@ usage =
   \                                     list the change set as the session sees\n\
   \                                     it, one id per hunk; with no ref flags,\n\
   \                                     whatever the open session is viewing\n\
+  \       remax [-C DIR] importance [ref flags] LEVEL ID[,ID...]\n\
+  \                                     say how much each hunk needs the\n\
+  \                                     reviewer: low, middle, high or critical;\n\
+  \                                     the session shows it on every hunk and\n\
+  \                                     Space I filters by it\n\
   \       remax [-C DIR] do COMMAND     run a : command in the remax session open\n\
   \                                     on this checkout, in this komux tab, such\n\
   \                                     as do :go HUNK_ID; commands that only\n\
@@ -371,9 +378,12 @@ usageFor wanted =
       [] -> []
     matches (heads, _) = any (\l -> wanted `List.isPrefixOf` names l) heads
     chosen = filter matches entries
-    reviewWords = ["hunks", "tour"]
+    reviewWords = ["hunks", "tour", "importance"]
     withOptions = if any (`elem` reviewWords) (take 1 wanted) then options else []
-    guidePointer = if any (`elem` ["hunks", "tour", "snapshot"]) (take 1 wanted) then ["", "  remax guide tour explains tours, with the shape of hunks --json"] else []
+    guidePointer
+      | take 1 wanted == ["importance"] = ["", "  remax guide importance explains the levels and when to use each"]
+      | any (`elem` ["hunks", "tour", "snapshot"]) (take 1 wanted) = ["", "  remax guide tour explains tours, with the shape of hunks --json"]
+      | otherwise = []
   in
     case chosen of
       [] -> usage
@@ -397,6 +407,7 @@ parseArgs args0 =
           | Just cmd <- watchArgs rest -> Right (mDir, cmd)
         ["show", target] -> Right (mDir, ShowConversation (T.pack target))
         ("hunks" : rest) -> Right (mDir, Hunks rest)
+        ("importance" : rest) -> Right (mDir, Rank rest)
         ("tour" : "begin" : rest) -> Right (mDir, TourBegin rest)
         ("tour" : "step" : rest) -> Right (mDir, TourStep rest)
         ("tour" : "clear" : rest) -> Right (mDir, TourClear rest)
@@ -607,25 +618,34 @@ hunks args = do
     view <- agentView conn root flags
     mapM_ (TIO.hPutStrLn SysIO.stderr) (baseReport view)
     found <- Hunks.changeSetHunks cfg (avMode view) root
-    pure (root, avMode view, found)
+    levels <- Store.loadImportance conn (T.pack root)
+    pure (root, avMode view, map (\h -> (h, Store.importanceOf levels (Hunks.hunkKeys h))) found)
   if asJson
     then TIO.putStrLn (jsonArray (map hunksJson listed))
     else Monad.forM_ listed $ \(root, mode, found) -> do
       Monad.when (length roots > 1) (putStrLn ("\9472\9472 " ++ FilePath.takeFileName root ++ " \9472\9472"))
       TIO.putStrLn ("viewing " <> Git.modeLabel mode)
-      Monad.forM_ found $ \h -> do
-        TIO.putStrLn (Hunks.hunkId h <> "  " <> T.pack (Hunks.hunkFile h) <> ":" <> T.pack (show (Hunks.hunkLine h)))
+      Monad.forM_ found $ \(h, level) -> do
+        TIO.putStrLn
+          ( Hunks.hunkId h
+              <> "  "
+              <> T.pack (Hunks.hunkFile h)
+              <> ":"
+              <> T.pack (show (Hunks.hunkLine h))
+              <> maybe "" (\l -> "  " <> Store.importanceText l) level
+          )
         Monad.forM_ (Hunks.hunkLines h) (\l -> TIO.putStrLn ("    " <> l))
 
-hunksJson :: (FilePath, Git.ReviewMode, [Hunks.Hunk]) -> T.Text
+hunksJson :: (FilePath, Git.ReviewMode, [(Hunks.Hunk, Maybe Store.Importance)]) -> T.Text
 hunksJson (root, mode, found) =
   let
-    one h =
+    one (h, level) =
       jsonObject
         [ ("id", jsonString (Hunks.hunkId h))
         , ("file", jsonString (T.pack (Hunks.hunkFile h)))
         , ("line_no", T.pack (show (Hunks.hunkLine h)))
         , ("lines", jsonArray (map jsonString (Hunks.hunkLines h)))
+        , ("importance", maybe "null" (jsonString . Store.importanceText) level)
         ]
   in
     jsonObject
@@ -634,6 +654,33 @@ hunksJson (root, mode, found) =
       , ("view", jsonString (Git.modeLabel mode))
       , ("hunks", jsonArray (map one found))
       ]
+
+rank :: [String] -> IO ()
+rank args = do
+  (flags, positional) <- either Exit.die pure (takeFlags refFlags args)
+  let
+    levels = T.intercalate ", " (map Store.importanceText Store.importanceLevels)
+  (level, idsArg) <- case positional of
+    [word, ids] -> case Store.parseImportance (T.pack word) of
+      Just l -> pure (l, ids)
+      Nothing -> Exit.die ("No importance " ++ word ++ "; it is one of " ++ T.unpack levels)
+    _ -> Exit.die ("importance wants a level (" ++ T.unpack levels ++ ") followed by ID[,ID...]")
+  let
+    ids = filter (not . T.null) (T.splitOn "," (T.pack idsArg))
+  roots <- targetRepos
+  conn <- Store.openStore
+  cfg <- Config.loadConfig
+  placed <- Monad.forM roots $ \root -> do
+    mode <- agentMode conn root flags
+    found <- Hunks.changeSetHunks cfg mode root
+    pure (root, filter ((`elem` ids) . Hunks.hunkId) found)
+  let
+    chosen = concatMap snd placed
+    missing = filter (`notElem` map Hunks.hunkId chosen) ids
+  Monad.unless (null missing) (Exit.die ("No hunk with id " ++ T.unpack (T.intercalate ", " missing) ++ "; run remax hunks to list them."))
+  Monad.forM_ placed $ \(root, hs) ->
+    Monad.unless (null hs) (Store.setImportance conn (T.pack root) "agent" level (concatMap Hunks.hunkKeys hs))
+  putStrLn (countText (length chosen) "hunk" ++ " marked " ++ T.unpack (Store.importanceText level))
 
 tourBegin :: [String] -> IO ()
 tourBegin args = do

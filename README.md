@@ -148,6 +148,15 @@ another file is picked up when you visit it.
   between the things still waiting on someone → the **tour**, when an
   agent has posted one (see *Working with agents*) → every hunk;
   `:walk pending|unresolved|tour|all` names one outright.
+  When an agent has rated the hunks by importance (see *Rating hunks by
+  importance*), each tray row carries a bar after its mark — `▁` low,
+  `▃` middle, `▅` high, `▇` critical — and `Space I` narrows the walk
+  further, on top of whichever walk is on: critical only → high and
+  above → middle and above → any. A tour keeps every one of its stops
+  and picks the filter back up when you leave it. Hunks nobody rated stay in either
+  way, so a partial rating never hides work. `:importance
+  critical|high|middle|any` names a level outright, so pending critical
+  hunks are `:walk pending` with `:importance critical`.
   The current hunk always shows either
   way. `{` / `}` scroll the tray; it auto-centers on the current hunk
   when you jump. Long paths compress like `s/R/Quote.hs` so the file
@@ -231,7 +240,7 @@ Normal mode:
 | `u` | undo |
 | `y` | yank the selection (or cursor cell) — line-wise for `x` selections; the yank slot is session-wide, so paste works across files (and the note popup), and it goes to the **system clipboard** too |
 | `p` / `P` | paste after / before: whole lines below/above for a line-wise yank, after/at the cursor otherwise; the paste is selected. Pastes the **system clipboard** when it holds something copied outside the session, the yank slot otherwise |
-| `Space` | menu (helix-style infobox): `⏎` accept, `!` flag, `q` question, `x` select the hunk (all four also live on their own keys here, and are the *only* way to reach them in the vi keymap), `f` file picker, `b` open files, `t` project tree, `e` `$EDITOR` here, `p` walk filter (pending / unresolved / all), `w` toggle ignore-whitespace, `u` resolve or unresolve the thread, or resolve the note here, `h` make the hunk under the cursor the current one, `a` bounce to the alternate file (the one before the last file jump, hunk restored), `/` project-wide search, `m` the hunks that mention the name here, `c` full message of the commit under review, `i` [recent feedback](#recent-feedback) |
+| `Space` | menu (helix-style infobox): `⏎` accept, `!` flag, `q` question, `x` select the hunk (all four also live on their own keys here, and are the *only* way to reach them in the vi keymap), `f` file picker, `b` open files, `t` project tree, `e` `$EDITOR` here, `p` walk filter (pending / unresolved / all), `I` importance filter (critical / high+ / middle+ / any), `w` toggle ignore-whitespace, `u` resolve or unresolve the thread, or resolve the note here, `h` make the hunk under the cursor the current one, `a` bounce to the alternate file (the one before the last file jump, hunk restored), `/` project-wide search, `m` the hunks that mention the name here, `c` full message of the commit under review, `i` [recent feedback](#recent-feedback) |
 | `.` | repeat the last insert session (the entering command plus what was typed), helix-style — `c`-fix-`Esc` then `.` applies the same change at the cursor |
 | `Enter` | **accept the selection as reviewed** — a selection is required, so what you accept is always visibly highlighted (`X Enter` for the hunk you're looking at). Landing on a hunk selects its first line still needing attention, and accepting a single line selects the hunk's next line without a verdict, so repeated `Enter` walks a hunk line by line. Completing a hunk jumps to the next pending one |
 | `!` / `?` | flag-to-return-to / question — the selection's lines, or the cursor's line with none (`X !` for the whole hunk). The note popup opens immediately for the reason (`note-on-flag = 0` in the config turns that off); discarding it (`Ctrl-c`, `C-c C-k` in emacs, or `Esc` from its normal mode) cancels the mark as well, since the verdict has not been explained yet — save an empty note to keep the mark without one. Like `Enter`, a single-line mark then selects the hunk's next line without a verdict, and finishing the hunk jumps to the next one; that move waits until the popup closes, and never happens if the mark is cancelled |
@@ -356,7 +365,8 @@ do not), `C-k` kills to end of line, `C-y` yanks,
 command line, `C-s` the search prompt. Review verbs live behind the
 `C-c` prefix with the same letters as the helix keys — `C-c Enter`
 accept, `C-c !` / `C-c ?` flag/question, `C-c x` select hunk,
-`C-c ]`/`C-c [` hunks, `C-c p` walk filter, `C-c f` files, `C-c i`
+`C-c ]`/`C-c [` hunks, `C-c p` walk filter, `C-c I` importance
+filter, `C-c f` files, `C-c i`
 recent feedback, `C-c m` the other hunks mentioning a name — and
 `C-x C-c` quits, `C-x C-s` saves (edits already write through). The
 note popup keeps its modal keys in either keymap. Popups and dialogs
@@ -375,6 +385,7 @@ stays a prefix there too.
 | `:commit` | review one commit: a picker over every branch, remote branch and tag, newest first. `⏎` on a ref unfolds the commits it adds over the mainline beneath it (the mainline itself unfolds to its recent history); `⏎` on a commit reviews that commit against its parent, read-only, the same way `:ref` does. A merge asks which parent |
 | `:commit REF` | the same, naming the commit (any commit-ish, so `HEAD~2` and tag names work). A branch name stays symbolic, so the review follows the branch when an agent amends or adds to it |
 | `:message` | the full message of the commit under review, as `Space c` shows it |
+| `:importance LEVEL` | show only hunks an agent rated at least `critical`, `high` or `middle`, and the unrated ones, alongside the walk; `any` lifts it, and a bare `:importance` cycles as `Space I` does |
 | `:walk tour` | follow the tour an agent posted for this view (see *A guided tour*); `]`/`[` step through it and the header counts the steps |
 | `:go TARGET` | go to a hunk (by the id `remax hunks` prints, or a prefix of it), a conversation (by id or prefix), `PATH[:LINE]`, `tour N`, or a surface: `tour` (the stop list), `pr` or `feedback`. A word that names more than one thing says so instead of guessing; `'` comes back |
 | `:highlight [PATH:]LINE[-LINE]` | go to those lines and light them up, over any verdict wash, until you leave the file, press Esc in normal mode or something else is highlighted; a bare `:highlight` clears it |
@@ -856,6 +867,17 @@ flags and the tour with `--name`, and `:tours` lists every tour kept for
 the repository by name, view and age. `⏎` opens the tour's view and
 starts it at the first stop. `Space T` opens the same list when the
 view you have open has no tour, and `remax tour list` prints it.
+
+### Rating hunks by importance
+
+For a long review, ask the agent to rate every hunk: `remax importance
+LEVEL ID[,ID...]` marks hunks `low`, `middle`, `high` or `critical`,
+using the ids `remax hunks` prints, and `hunks --json` reports each
+hunk's rating back. The session picks the ratings up as they land. The
+tray shows a bar per rated hunk, the header names the current hunk's
+level, and `Space I` or `:importance` filters by it, as *The screen*
+describes. A rating is keyed by line content like a verdict, so an
+edited line loses it. `remax guide importance` is the agent's side.
 
 ### Pointing the reviewer
 

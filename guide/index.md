@@ -53,6 +53,8 @@ The watch holds a mark in the reviewer's header for as long as it runs, so they 
 - [Giving a tour](tour.md): walking the reviewer through a change,
   bringing critical code for an early look mid-work, and answering a
   `tour` line.
+- [Rating hunks by importance](importance.md): `remax importance`,
+  for triaging a review so the reviewer reads critical hunks first.
 - [Pointing the reviewer](pointing.md): `remax do :go` and
   `:highlight`, including whenever the human asks to be shown where some
   code is.

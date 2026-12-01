@@ -296,6 +296,7 @@ spaceMenuEntries =
   , ("'", "last selector", PickerAction.reopenLastSelector)
   , ("e", "$EDITOR here", Editor.editCurrent)
   , ("p", "walk filter: pending / unresolved / all", VerdictAction.cycleWalkFilter)
+  , ("I", "importance filter: critical / high+ / middle+ / any", VerdictAction.cycleImportanceFloor)
   , ("w", "toggle ignore whitespace", Settings.toggleIgnoreWs)
   , ("u", "resolve or unresolve the thread, or resolve the note here", resolveOrUnnote)
   , ("h", "make this hunk current", Nav.setCurrentHunkHere)

@@ -14,6 +14,13 @@ module Remax.Store
   ( Verdict (..)
   , verdictText
   , parseVerdict
+  , Importance (..)
+  , importanceText
+  , parseImportance
+  , importanceLevels
+  , importanceOf
+  , setImportance
+  , loadImportance
   , openStore
   , loadVerdicts
   , beginPass
@@ -72,6 +79,7 @@ module Remax.Store
 
 import Control.Monad qualified as Monad
 import Data.Int qualified as DataInt
+import Data.List.NonEmpty qualified as NEL
 import Data.Map.Strict qualified as Map
 import Data.Maybe qualified as Maybe
 import Data.Text qualified as T
@@ -111,6 +119,30 @@ parseVerdict "reviewed" = Just Reviewed
 parseVerdict "flagged" = Just Flagged
 parseVerdict "questioned" = Just Questioned
 parseVerdict _ = Nothing
+
+data Importance = Low | Middle | High | Critical
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+importanceLevels :: [Importance]
+importanceLevels = [minBound .. maxBound]
+
+importanceText :: Importance -> T.Text
+importanceText level =
+  case level of
+    Low -> "low"
+    Middle -> "middle"
+    High -> "high"
+    Critical -> "critical"
+
+parseImportance :: T.Text -> Maybe Importance
+parseImportance word =
+  case filter ((== word) . importanceText) importanceLevels of
+    (level : _) -> Just level
+    [] -> Nothing
+
+importanceOf :: Map.Map T.Text Importance -> [T.Text] -> Maybe Importance
+importanceOf levels keys =
+  fmap maximum (NEL.nonEmpty (Maybe.mapMaybe (`Map.lookup` levels) keys))
 
 storeDirectory :: IO FilePath
 storeDirectory = Directory.getXdgDirectory Directory.XdgState "remax"
@@ -221,6 +253,15 @@ openStore = do
     \  seq INTEGER NOT NULL,\
     \  key TEXT NOT NULL,\
     \  PRIMARY KEY (repo, subject, seq, key))"
+  SQLite.execute_
+    conn
+    "CREATE TABLE IF NOT EXISTS hunk_importance (\
+    \  repo TEXT NOT NULL,\
+    \  key TEXT NOT NULL,\
+    \  level TEXT NOT NULL,\
+    \  author TEXT NOT NULL,\
+    \  updated_at TEXT NOT NULL DEFAULT (datetime('now')),\
+    \  PRIMARY KEY (repo, key))"
   SQLite.execute_
     conn
     "CREATE TABLE IF NOT EXISTS tour (\
@@ -607,6 +648,24 @@ loadVerdicts conn repo = do
     SQLite.query conn "SELECT key, verdict FROM line_verdict WHERE repo = ?" (SQLite.Only repo)
   let
     parseRow (k, vt) = fmap (\v -> (k, v)) (parseVerdict vt)
+  pure . Map.fromList . Maybe.mapMaybe parseRow $ rows
+
+setImportance :: SQLite.Connection -> T.Text -> T.Text -> Importance -> [T.Text] -> IO ()
+setImportance conn repo author level keys =
+  SQLite.withImmediateTransaction conn $
+    SQLite.executeMany
+      conn
+      "INSERT INTO hunk_importance (repo, key, level, author) VALUES (?, ?, ?, ?)\
+      \ ON CONFLICT(repo, key) DO UPDATE SET\
+      \   level = excluded.level, author = excluded.author, updated_at = datetime('now')"
+      (map (\k -> (repo, k, importanceText level, author)) keys)
+
+loadImportance :: SQLite.Connection -> T.Text -> IO (Map.Map T.Text Importance)
+loadImportance conn repo = do
+  rows <-
+    SQLite.query conn "SELECT key, level FROM hunk_importance WHERE repo = ?" (SQLite.Only repo)
+  let
+    parseRow (k, lt) = fmap (\l -> (k, l)) (parseImportance lt)
   pure . Map.fromList . Maybe.mapMaybe parseRow $ rows
 
 beginPass :: SQLite.Connection -> T.Text -> T.Text -> IO DataInt.Int64

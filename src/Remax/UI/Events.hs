@@ -236,7 +236,8 @@ handleEvent brickEvent =
       threads <- MonadIO.liftIO (Store.loadThreads (Types.stConn st) (Types.repoText st))
       groups <- MonadIO.liftIO (Store.loadNoteGroups (Types.stConn st) (Types.repoText st))
       steps <- MonadIO.liftIO (Tour.loadTourFor (Types.stConn st) (Types.stRoot st) (Types.effectiveMode st))
-      State.modify (\s -> Tour.installTour steps s {Types.stThreads = threads, Types.stNoteGroups = groups})
+      importance <- MonadIO.liftIO (Store.loadImportance (Types.stConn st) (Types.repoText st))
+      State.modify (\s -> Tour.installTour steps s {Types.stThreads = threads, Types.stNoteGroups = groups, Types.stImportance = importance})
       WorkModel.reloadWork
       Monad.when (null (Types.stTour st) && not (null steps)) startTour
     Brick.AppEvent (Types.Attending seen) -> do
@@ -657,6 +658,7 @@ handleEmacsPrefixed pfx ev = do
           | otherwise -> PullAction.walkRun (-1)
         V.EvKey (V.KChar 'x') [] -> Nav.selectCurrentHunk
         V.EvKey (V.KChar 'p') [] -> VerdictAction.cycleWalkFilter
+        V.EvKey (V.KChar 'I') [] -> VerdictAction.cycleImportanceFloor
         V.EvKey (V.KChar 'w') [] -> Settings.toggleIgnoreWs
         V.EvKey (V.KChar 'u') [] -> onPost ThreadAction.resolveKey NoteAction.unnoteCmd
         V.EvKey (V.KChar 'h') [] -> Nav.setCurrentHunkHere

@@ -23,6 +23,7 @@ extra-source-files:
     README.md
     guide/comments.md
     guide/feedback.md
+    guide/importance.md
     guide/index.md
     guide/moves.md
     guide/per-commit.md

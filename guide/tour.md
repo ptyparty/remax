@@ -40,7 +40,8 @@ hunks sit in that object's `hunks` array:
         "id": "9f2c41d07a…",
         "file": "src/Cart.hs",
         "line_no": 42,
-        "lines": ["-total = sum prices", "+total = sum (map price items)"]
+        "lines": ["-total = sum prices", "+total = sum (map price items)"],
+        "importance": null
       }
     ]
   }
@@ -49,7 +50,8 @@ hunks sit in that object's `hunks` array:
 
 So `jq -r '.[].hunks[] | "\(.id)\t\(.file):\(.line_no)"'` lists one hunk
 per line. `id` is the long hex string `tour step` takes; there is no
-other key to look a hunk up by. `remax hunks --help` and every other
+other key to look a hunk up by. `importance` is what [Rating hunks by
+importance](importance.md) set, or `null`. `remax hunks --help` and every other
 subcommand's `--help` print their usage.
 
 With no flags it follows **the view their session last had up** — the

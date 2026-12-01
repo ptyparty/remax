@@ -3,6 +3,7 @@
 
 module Remax.UI.Core.Attrs
   ( headerAttr
+  , importanceAttr
   , headerFileAttr
   , headerOkAttr
   , cursorMarkAttr
@@ -77,6 +78,7 @@ import Data.Maybe qualified as Maybe
 import Data.Text qualified as T
 import Graphics.Vty qualified as V
 import Remax.Highlight qualified as Highlight
+import Remax.Store qualified as Store
 import Remax.Theme qualified as Theme
 
 headerAttr
@@ -212,6 +214,9 @@ flagMarkAttr = Brick.attrName "flagMark"
 questionMarkAttr = Brick.attrName "questionMark"
 doneMarkAttr = Brick.attrName "doneMark"
 pendingMarkAttr = Brick.attrName "pendingMark"
+
+importanceAttr :: Store.Importance -> Brick.AttrName
+importanceAttr level = Brick.attrName "importance" <> Brick.attrName (T.unpack (Store.importanceText level))
 
 -- Nudge a colour up a little, for surfaces that should read as the same
 -- material under slightly more light. Only truecolor values can be
@@ -468,6 +473,10 @@ mkAttrMap mth =
       , (questionMarkAttr, fgOf inkGold)
       , (doneMarkAttr, fgOf (chAdded ch))
       , (pendingMarkAttr, fgOf (chMuted ch))
+      , (importanceAttr Store.Low, fgOf (chFaint ch))
+      , (importanceAttr Store.Middle, fgOf inkMidBlue)
+      , (importanceAttr Store.High, fgOf inkGold)
+      , (importanceAttr Store.Critical, fgOf (chRemoved ch) `V.withStyle` V.bold)
       , (noteInlineAttr, fgOf inkLavender)
       , (replyInlineAttr, fgOf inkMidBlue)
       , (agentInlineAttr, fgOf inkTeal)
