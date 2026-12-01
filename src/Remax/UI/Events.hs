@@ -562,6 +562,8 @@ handleEmacsKey i ed ev = do
     Nothing ->
       case ev of
         V.EvKey (V.KChar 'x') [V.MMeta] -> Command.openCmdPrompt
+        V.EvKey V.KEnter [V.MShift] -> VerdictAction.acceptHunk
+        V.EvKey V.KEnter [V.MMeta] -> VerdictAction.acceptHunk
         V.EvKey (V.KChar 's') [V.MCtrl] -> Search.openSearchPrompt 1
         V.EvKey (V.KChar 'c') [V.MCtrl] ->
           State.modify (\s -> s {Types.stEmacsPrefix = Just 'c'})
@@ -759,6 +761,8 @@ helixNormalKey i fv ed ev = do
     _ | Just go <- projectNavKey Config.KeysHelix ev -> go
     V.EvKey (V.KChar '\t') [] -> State.modify (\s -> s {Types.stTray = not (Types.stTray s)})
     V.EvKey V.KEnter [] -> VerdictAction.acceptSelection
+    V.EvKey V.KEnter [V.MShift] -> VerdictAction.acceptHunk
+    V.EvKey V.KEnter [V.MMeta] -> VerdictAction.acceptHunk
     V.EvKey (V.KChar '!') [] -> actOr ThreadAction.flagKey (NoteAction.markThenNote Store.Flagged)
     V.EvKey (V.KChar '?') [] -> actOr ThreadAction.askKey (NoteAction.markThenNote Store.Questioned)
     V.EvKey (V.KChar '@') [] -> actOr ThreadAction.commentKey (pure ())
@@ -804,6 +808,8 @@ handleViKey i ed ev = do
           State.modify (\s -> s {Types.stTray = not (Types.stTray s)})
         V.EvKey (V.KChar ']') [] -> PullAction.walkRun 1
         V.EvKey (V.KChar '[') [] -> PullAction.walkRun (-1)
+        V.EvKey V.KEnter [V.MShift] -> VerdictAction.acceptHunk
+        V.EvKey V.KEnter [V.MMeta] -> VerdictAction.acceptHunk
         V.EvKey (V.KChar ':') [] -> Command.openCmdPrompt
         V.EvKey (V.KChar '?') [] -> Search.openSearchPrompt (-1)
         V.EvKey (V.KChar ' ') [] ->

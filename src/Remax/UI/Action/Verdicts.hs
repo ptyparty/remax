@@ -12,6 +12,7 @@ module Remax.UI.Action.Verdicts
   , showCommitPopup
   , revertTarget
   , acceptSelection
+  , acceptHunk
   , applyVerdict
   , markAnchorLines
   , runDeferredAdvance
@@ -235,6 +236,13 @@ acceptSelection = do
     Nothing ->
       State.modify
         (\s -> s {Types.stMsg = "select what you're accepting — X selects the hunk"})
+
+acceptHunk :: Brick.EventM Types.Name Types.St ()
+acceptHunk = do
+  selection <- Nav.trySelectCurrentHunk
+  case selection of
+    Nav.HunkSelected -> acceptSelection
+    Nav.HunkNotSelected -> pure ()
 
 -- Selection-first, like every other verb: an active selection scopes the
 -- verdict to those lines; no selection means the cursor's line, and X

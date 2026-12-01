@@ -365,10 +365,12 @@ buildVty :: IO V.Vty
 buildVty = do
   full <- wantsFullColor
   let
+    shiftEnter = V.EvKey V.KEnter [V.MShift]
+    keyed = V.defaultConfig {V.configInputMap = [(Nothing, "\ESC[13;2u", shiftEnter), (Nothing, "\ESC[27;2;13~", shiftEnter)]}
     vtyCfg =
       if full
-        then V.defaultConfig {V.configPreferredColorMode = Just V.FullColor}
-        else V.defaultConfig
+        then keyed {V.configPreferredColorMode = Just V.FullColor}
+        else keyed
   VtyPlatform.mkVty vtyCfg
 
 -- Whether to ask vty for 24-bit color.

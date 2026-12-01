@@ -33,6 +33,8 @@ module Remax.UI.Model.Nav
   , followTo
   , setCurrentHunkHere
   , selectCurrentHunk
+  , HunkSelection (..)
+  , trySelectCurrentHunk
   ) where
 
 import Brick qualified as Brick
@@ -597,8 +599,13 @@ setCurrentHunkHere = do
         Just fv -> State.modify (\s -> s {Types.stAnchor = Just (Types.anchorAt fv h)})
         Nothing -> pure ()
 
+data HunkSelection = HunkSelected | HunkNotSelected
+
 selectCurrentHunk :: Brick.EventM Types.Name Types.St ()
-selectCurrentHunk = do
+selectCurrentHunk = Monad.void trySelectCurrentHunk
+
+trySelectCurrentHunk :: Brick.EventM Types.Name Types.St HunkSelection
+trySelectCurrentHunk = do
   st <- State.get
   let
     fv = Types.currentFile st
@@ -616,9 +623,11 @@ selectCurrentHunk = do
         ([], Just r) -> Just (DiffModel.runAnchor r, DiffModel.runAnchor r)
         _ -> Nothing
   if hunkUnderCursor st /= Just (Types.clampH (Types.fvRuns fv) (Types.stCurH st))
-    then Types.setMsg "cursor isn't in the current hunk — Space h makes this one current"
+    then do
+      Types.setMsg "cursor isn't in the current hunk — Space h makes this one current"
+      pure HunkNotSelected
     else case pickSpan of
-      Nothing -> pure ()
+      Nothing -> pure HunkNotSelected
       Just (first, lastRow) -> do
         let
           ed = Types.fvEd fv
@@ -629,3 +638,4 @@ selectCurrentHunk = do
               , Modal.edSelKind = Modal.LineSel
               }
         setEd (Types.stCurF st) selected
+        pure HunkSelected
