@@ -64,7 +64,8 @@ idleBody st =
 data RowItem = RowItem
   { riRow :: DiffModel.RowR
   , riPoint :: Int
-  , riGuide :: [Types.NoteLine]
+  , riGuide :: [Types.GuideLine]
+  , riLevel :: Maybe Store.Importance
   , riEmph :: [(Int, Int)]
   , riThreads :: [Threads.ThreadLine]
   , riMark :: Maybe (Char, Brick.AttrName)
@@ -96,7 +97,7 @@ data WindowView = WindowView
   , wvHi :: Int
   , wvCursorOut :: Int
   , wvItems :: [RowItem]
-  , wvGuideRows :: [[Types.NoteLine]]
+  , wvGuideRows :: [[Types.GuideLine]]
   , wvThreadRows :: [[Threads.ThreadLine]]
   }
 
@@ -190,14 +191,15 @@ windowView paneWidth screenRows st fv =
     threadWidth = View.noteTextWidth paneWidth fv
     threadRows = take (hi - lo) (drop lo (map (Threads.rowLines st threadWidth . convsAt) [0 .. Types.fvRowCount fv - 1]))
     marks = take (hi - lo) (drop lo (map (markOf . convsAt) [0 .. Types.fvRowCount fv - 1]))
-    item rowIx row point guide emph threads mark =
-      RowItem {riRow = row, riPoint = point, riGuide = guide, riEmph = emph, riThreads = threads, riMark = mark, riIndex = rowIx}
+    levels = take (hi - lo) (drop lo (View.runLevels st rows))
+    item rowIx (row, level) point guide emph threads mark =
+      RowItem {riRow = row, riPoint = point, riGuide = guide, riLevel = level, riEmph = emph, riThreads = threads, riMark = mark, riIndex = rowIx}
   in
     WindowView
       { wvLo = lo
       , wvHi = hi
       , wvCursorOut = cursorOut
-      , wvItems = List.zipWith7 item [lo ..] windowed points guideRows emphs threadRows marks
+      , wvItems = List.zipWith7 item [lo ..] (zip windowed levels) points guideRows emphs threadRows marks
       , wvGuideRows = guideRows
       , wvThreadRows = threadRows
       }
@@ -246,9 +248,13 @@ rowImages paneWidth st fv pens numW hOff inline item =
               else maybe pens (`Ink.penUnder` pens) wash
         , -- the first gutter column doubles as the border between tray
           -- and body: drawn on every row, in the highlight color across
-          -- the current hunk's rows; the second column carries the
+          -- the current hunk's rows and in its importance color across
+          -- any other rated hunk's; the second column carries the
           -- line's status, so neither ever hides the other
-          rpBarName = if isCurRun then Attrs.curRunAttr else Attrs.borderAttr
+          rpBarName = case (isCurRun, riLevel item) of
+            (True, _) -> Attrs.curRunAttr
+            (False, Just level) -> Attrs.importanceAttr level
+            (False, Nothing) -> Attrs.borderAttr
         , rpBarGlyph = if isCurRun then '\9612' else '\9614' -- wide ▌, thin ▎
         , rpNumW = numW
         , rpHOff = hOff
@@ -456,8 +462,26 @@ removedInk rowPens marks shown left =
 
 -- the reviewer's note renders inline as virtual rows under
 -- the line it annotates — visible where the feedback lives
-guideInk :: Int -> RowPaint -> Types.NoteLine -> V.Image
-guideInk paneWidth paint nl =
+guideInk :: Int -> RowPaint -> Types.GuideLine -> V.Image
+guideInk paneWidth paint guide =
+  case guide of
+    Types.GuideTour nl -> tourGuideInk paneWidth paint nl
+    Types.GuideImportance level -> importanceInk paneWidth paint level
+
+importanceInk :: Int -> RowPaint -> Store.Importance -> V.Image
+importanceInk paneWidth paint level =
+  let
+    attr = Ink.penFor (rpPens paint) (Attrs.importanceAttr level)
+    body = T.replicate (rpNumW paint + 4) " " <> T.singleton (Verdict.importanceGlyph level) <> " " <> Store.importanceText level
+  in
+    Ink.spanInk
+      paneWidth
+      [ \left -> Ink.inkT left (Ink.penFor (rpPens paint) (rpBarName paint)) (T.singleton (rpBarGlyph paint))
+      , \left -> Ink.inkT left attr body
+      ]
+
+tourGuideInk :: Int -> RowPaint -> Types.NoteLine -> V.Image
+tourGuideInk paneWidth paint nl =
   let
     attr = Ink.penFor (rpPens paint) Attrs.guideAttr
     lead = if Types.nlOpens nl then "\9656 " else "  "

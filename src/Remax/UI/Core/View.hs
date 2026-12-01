@@ -24,6 +24,7 @@ module Remax.UI.Core.View
   , inlineEditorWidth
   , boxInnerWidth
   , shownGuideLines
+  , runLevels
   , hScrollFor
   , currentLineOf
   , activeSelectionRows
@@ -372,8 +373,41 @@ inlineEditorWidth paneWidth fv = boxInnerWidth (noteTextWidth paneWidth fv)
 boxInnerWidth :: Int -> Int
 boxInnerWidth boxWidth = max 1 (boxWidth - 4)
 
-shownGuideLines :: Int -> Types.St -> [DiffModel.RowR] -> [[Types.NoteLine]]
+shownGuideLines :: Int -> Types.St -> [DiffModel.RowR] -> [[Types.GuideLine]]
 shownGuideLines width st rows =
+  zipWith (++) (map (map Types.GuideTour) (tourGuideLines width st rows)) (importanceLines st rows)
+
+importanceLines :: Types.St -> [DiffModel.RowR] -> [[Types.GuideLine]]
+importanceLines st rows =
+  let
+    label group = case (group, runLevel st group) of
+      (_ : rest, Just level) -> [Types.GuideImportance level] : map (const []) rest
+      _ -> map (const []) group
+  in
+    if Map.null (Types.stImportance st)
+      then map (const []) rows
+      else concatMap label (runGroups rows)
+
+runLevels :: Types.St -> [DiffModel.RowR] -> [Maybe Store.Importance]
+runLevels st rows =
+  if Map.null (Types.stImportance st)
+    then map (const Nothing) rows
+    else concatMap (\group -> map (const (runLevel st group)) group) (runGroups rows)
+
+runGroups :: [DiffModel.RowR] -> [[DiffModel.RowR]]
+runGroups =
+  List.groupBy (\a b -> Maybe.isJust (DiffModel.rRunIx a) && DiffModel.rRunIx a == DiffModel.rRunIx b)
+
+runLevel :: Types.St -> [DiffModel.RowR] -> Maybe Store.Importance
+runLevel st group =
+  case group of
+    (first : _)
+      | Maybe.isJust (DiffModel.rRunIx first) ->
+          Store.importanceOf (Types.stImportance st) (concatMap Verdict.rowFeedbackKeys group)
+    _ -> Nothing
+
+tourGuideLines :: Int -> Types.St -> [DiffModel.RowR] -> [[Types.NoteLine]]
+tourGuideLines width st rows =
   let
     guideOf r =
       Maybe.listToMaybe (Maybe.mapMaybe (`Map.lookup` Types.stTourMarks st) (Verdict.rowFeedbackKeys r))

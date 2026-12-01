@@ -99,6 +99,7 @@ module Remax.UI.Core.Types
   , TrayEntry (..)
   , Remark (..)
   , NoteLine (..)
+  , GuideLine (..)
   , searchSigil
   , HeldMove (..)
   , PostMark (..)
@@ -968,6 +969,11 @@ data NoteLine = NoteLine
   , nlOpens :: Bool
   , nlText :: T.Text
   }
+  deriving (Eq)
+
+data GuideLine
+  = GuideTour NoteLine
+  | GuideImportance Store.Importance
   deriving (Eq)
 
 searchSigil :: St -> T.Text
