@@ -6,6 +6,7 @@ import Data.Char qualified as Char
 import Data.List qualified as List
 import Data.Text qualified as T
 import Graphics.Vty qualified as V
+import Remax.Config qualified as Config
 import Remax.SoftWrap qualified as SoftWrap
 import Remax.Zipper qualified as Z
 import Test.QuickCheck qualified as QC
@@ -382,6 +383,23 @@ unitTests =
         , SoftWrap.displayWidthAt 4 0 '中' QC.=== 2
         , SoftWrap.displayWidthAt 4 0 '\x301' QC.=== 0
         ]
+  , example "config soft-wrap and screen-lines default off and parse 0/1" $
+      let
+        def = Config.defaultConfig
+        both = Config.parseConfig "soft-wrap = 1\nscreen-lines = 1\n"
+        onlyScreen = Config.parseConfig "soft-wrap = 0\nscreen-lines = 1\n"
+        bad = Config.parseConfig "soft-wrap = yes\nscreen-lines = nope\n"
+      in
+        QC.conjoin
+          [ Config.cfgSoftWrap def QC.=== False
+          , Config.cfgScreenLines def QC.=== False
+          , Config.cfgSoftWrap both QC.=== True
+          , Config.cfgScreenLines both QC.=== True
+          , Config.cfgSoftWrap onlyScreen QC.=== False
+          , Config.cfgScreenLines onlyScreen QC.=== True
+          , Config.cfgSoftWrap bad QC.=== False
+          , Config.cfgScreenLines bad QC.=== False
+          ]
   , example "defaultWrapOpts" $
       QC.conjoin
         [ SoftWrap.defaultWrapOpts 0 QC.=== SoftWrap.WrapOpts 1 4 SoftWrap.WordBreak SoftWrap.NoBreakIndent

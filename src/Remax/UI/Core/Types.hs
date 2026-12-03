@@ -83,6 +83,7 @@ module Remax.UI.Core.Types
   , setStop
   , rebaseEffMode
   , effectiveMode
+  , effectiveScreenLines
   , FlagRule (..)
   , flagRule
   , rebaseShown
@@ -637,6 +638,7 @@ data St = St
   , stCounts :: Map.Map Store.Verdict Int
   , stPunch :: [(FilePath, Int, Store.Verdict)]
   , stTray :: Bool
+  , stSoftWrap :: Bool
   , stLastGit :: Double
   , stLastRefPoll :: Double
   , stGitQueued :: Bool
@@ -868,6 +870,9 @@ flagRule st =
 
 effectiveMode :: St -> Git.ReviewMode
 effectiveMode st = rebaseEffMode (stRebase st) (stMode st)
+
+effectiveScreenLines :: St -> Bool
+effectiveScreenLines st = stSoftWrap st && Config.cfgScreenLines (stConfig st)
 
 rebaseShown :: St -> Maybe Git.RebaseStatus
 rebaseShown st =

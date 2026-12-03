@@ -64,6 +64,7 @@ aroundGroups mode =
            , ("gn gp", "the next / previous file, as ) and ( do")
            , ("\9251 b", "files already open in the session")
            , ("Tab", "collapse / expand the tray")
+           , (if mode == Config.KeysEmacs then "C-c W" else "\9251 W", "toggle soft wrap")
            , ("{ }", "scroll the tray")
            , -- vi wants E for the WORD motion, so the leader carries $EDITOR
              (if mode == Config.KeysVi then "\9251 e" else "E", "suspend into $EDITOR here")
@@ -298,6 +299,7 @@ spaceMenuEntries =
   , ("p", "walk filter: pending / unresolved / all", VerdictAction.cycleWalkFilter)
   , ("I", "importance filter: critical / high+ / middle+ / any", VerdictAction.cycleImportanceFloor)
   , ("w", "toggle ignore whitespace", Settings.toggleIgnoreWs)
+  , ("W", "toggle soft wrap", Settings.toggleSoftWrap)
   , ("u", "resolve or unresolve the thread, or resolve the note here", resolveOrUnnote)
   , ("h", "make this hunk current", Nav.setCurrentHunkHere)
   , ("r", "revert hunk to base", VerdictAction.revertTarget)

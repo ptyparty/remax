@@ -662,6 +662,7 @@ handleEmacsPrefixed pfx ev = do
         V.EvKey (V.KChar 'p') [] -> VerdictAction.cycleWalkFilter
         V.EvKey (V.KChar 'I') [] -> VerdictAction.cycleImportanceFloor
         V.EvKey (V.KChar 'w') [] -> Settings.toggleIgnoreWs
+        V.EvKey (V.KChar 'W') [] -> Settings.toggleSoftWrap
         V.EvKey (V.KChar 'u') [] -> onPost ThreadAction.resolveKey NoteAction.unnoteCmd
         V.EvKey (V.KChar 'h') [] -> Nav.setCurrentHunkHere
         V.EvKey (V.KChar 'v') [] -> VerdictAction.revertTarget

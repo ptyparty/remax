@@ -7,6 +7,7 @@ module Remax.UI.Action.Settings
   , showSetting
   , applySet
   , toggleIgnoreWs
+  , toggleSoftWrap
   , toggleFollow
   , setMode
   , returnToTree
@@ -32,6 +33,7 @@ import Remax.UI.Core.Attrs qualified as Attrs
 import Remax.UI.Core.Tour qualified as Tour
 import Remax.UI.Core.Types qualified as Types
 import Remax.UI.Model.Load qualified as Load
+import Remax.UI.Model.Nav qualified as Nav
 import Remax.Vi qualified as Vi
 
 -- Settings management: :set with no arguments lists everything, one
@@ -48,6 +50,8 @@ settingNames =
   , "untracked"
   , "settle"
   , "tray"
+  , "soft-wrap"
+  , "screen-lines"
   , "split-threshold"
   , "piece-min"
   , "piece-max"
@@ -69,6 +73,8 @@ settingValue cfg key =
     "untracked" -> if Config.cfgUntracked cfg then "1" else "0"
     "settle" -> if Config.cfgSettle cfg then "1" else "0"
     "tray" -> if Config.cfgTray cfg == Config.TrayOpen then "1" else "0"
+    "soft-wrap" -> if Config.cfgSoftWrap cfg then "1" else "0"
+    "screen-lines" -> if Config.cfgScreenLines cfg then "1" else "0"
     "split-threshold" -> Types.tshow (DiffModel.splitThreshold (Config.cfgSplit cfg))
     "piece-min" -> Types.tshow (DiffModel.pieceMin (Config.cfgSplit cfg))
     "piece-max" -> Types.tshow (DiffModel.pieceMax (Config.cfgSplit cfg))
@@ -132,6 +138,12 @@ applySet key val = do
       withInt
         (\n -> cfg {Config.cfgTray = if n /= 0 then Config.TrayOpen else Config.TrayClosed})
         (State.modify (\s -> s {Types.stTray = Config.cfgTray (Types.stConfig s) == Config.TrayOpen}))
+    "soft-wrap" ->
+      withInt
+        (\n -> cfg {Config.cfgSoftWrap = n /= 0})
+        (Nav.withCursorHeld (State.modify (\s -> s {Types.stSoftWrap = Config.cfgSoftWrap (Types.stConfig s)})))
+    "screen-lines" ->
+      withInt (\n -> cfg {Config.cfgScreenLines = n /= 0}) (pure ())
     -- this one changes which files are in the review at all, so the
     -- change set is asked for again rather than merely redecorated
     "untracked" ->
@@ -165,6 +177,12 @@ toggleIgnoreWs :: Brick.EventM Types.Name Types.St ()
 toggleIgnoreWs = do
   st <- State.get
   applySet "ignore-whitespace" (if Config.cfgIgnoreWs (Types.stConfig st) then "0" else "1")
+
+toggleSoftWrap :: Brick.EventM Types.Name Types.St ()
+toggleSoftWrap = do
+  Nav.withCursorHeld (State.modify (\s -> s {Types.stSoftWrap = not (Types.stSoftWrap s)}))
+  on <- State.gets Types.stSoftWrap
+  Types.setMsg (if on then "soft wrap on" else "soft wrap off")
 
 toggleFollow :: Brick.EventM Types.Name Types.St ()
 toggleFollow = do

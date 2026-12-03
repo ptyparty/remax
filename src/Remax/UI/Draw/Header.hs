@@ -276,6 +276,10 @@ fileHeader st fv =
     followSeg = case Types.stFollow st of
       Types.FollowEdits -> [seg Attrs.headerRebaseAttr "following edits"]
       Types.FollowOff -> []
+    wrapSeg =
+      if Types.stSoftWrap st
+        then [seg Attrs.headerRebaseAttr "wrap"]
+        else []
     levelSeg = case Types.safeIdx rs h >>= Verdict.runImportance st of
       Just level -> [seg (Attrs.importanceAttr level) (T.singleton (Verdict.importanceGlyph level) <> " " <> Store.importanceText level)]
       Nothing -> []
@@ -284,6 +288,7 @@ fileHeader st fv =
       ++ walkSeg
       ++ floorSeg
       ++ followSeg
+      ++ wrapSeg
       ++ levelSeg
       ++ [seg Attrs.headerCountAttr ("hunk " <> Types.tshow shownH <> "/" <> Types.tshow (length rs))]
       ++ fileCount

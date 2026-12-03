@@ -16,6 +16,7 @@ module Remax.Config
   , keyModeToText
   , keyModeNames
   , defaultConfig
+  , parseConfig
   , loadConfig
   , persistSetting
   , loadIgnores
@@ -75,6 +76,8 @@ data Config = Config
   , cfgPrWorktree :: T.Text -- where :pr edit puts a pull request's worktree; <repo> and <N> are filled in
   , cfgTheme :: ThemeChoice
   , cfgNoteRetention :: NoteArchive.Retention
+  , cfgSoftWrap :: Bool
+  , cfgScreenLines :: Bool
   }
 
 data ThemeChoice
@@ -99,6 +102,8 @@ defaultConfig =
     , cfgPrWorktree = defaultPrWorktree
     , cfgTheme = ThemeNamed "harbor"
     , cfgNoteRetention = NoteArchive.DeleteNotes
+    , cfgSoftWrap = False
+    , cfgScreenLines = False
     }
 
 defaultPrWorktree :: T.Text
@@ -115,7 +120,10 @@ loadConfig = do
   got <- Exception.try (TIO.readFile path) :: IO (Either Exception.IOException T.Text)
   pure $ case got of
     Left _ -> defaultConfig
-    Right body -> fromEntries (parseEntries body)
+    Right body -> parseConfig body
+
+parseConfig :: T.Text -> Config
+parseConfig = fromEntries . parseEntries
 
 -- Raw key/value pairs; values may be numbers or bare words.
 parseEntries :: T.Text -> [(T.Text, T.Text)]
@@ -221,6 +229,8 @@ fromEntries entries =
           _ -> defaultPrWorktree
       , cfgTheme = maybe (cfgTheme base) themeChoiceFromText (lookup "theme" entries)
       , cfgNoteRetention = if getInt "archive-notes" (0 :: Int) /= 0 then NoteArchive.ArchiveNotes else NoteArchive.DeleteNotes
+      , cfgSoftWrap = getInt "soft-wrap" (0 :: Int) /= 0
+      , cfgScreenLines = getInt "screen-lines" (0 :: Int) /= 0
       }
 
 themeChoiceFromText :: T.Text -> ThemeChoice
