@@ -996,6 +996,12 @@ qualified = { qualifiedPost = true }
 alias = "Z"
 
 [[forAnyModule.allowedQualifications]]
+module = "ScreenLinesTest"
+[[forAnyModule.allowedQualifications.importScheme]]
+qualified = { qualifiedPost = true }
+alias = "ScreenLinesTest"
+
+[[forAnyModule.allowedQualifications]]
 module = "SoftWrapTest"
 [[forAnyModule.allowedQualifications.importScheme]]
 qualified = { qualifiedPost = true }

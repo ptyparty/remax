@@ -15,6 +15,7 @@ import Data.Text.Encoding qualified as TE
 import Graphics.Vty qualified as V
 
 import Remax.Modal qualified as Modal
+import Remax.SoftWrap qualified as SoftWrap
 import Remax.Zipper qualified as Z
 
 handleEmacs :: V.Event -> Modal.EdState -> Maybe Modal.EdState
@@ -25,14 +26,14 @@ handleEmacs ev ed =
     V.EvKey V.KRight [] -> Just (onZipper Z.moveRight ed)
     V.EvKey (V.KChar 'b') [V.MCtrl] -> Just (onZipper Z.moveLeft ed)
     V.EvKey V.KLeft [] -> Just (onZipper Z.moveLeft ed)
-    V.EvKey (V.KChar 'n') [V.MCtrl] -> Just (onZipper Z.moveDown ed)
-    V.EvKey V.KDown [] -> Just (onZipper Z.moveDown ed)
-    V.EvKey (V.KChar 'p') [V.MCtrl] -> Just (onZipper Z.moveUp ed)
-    V.EvKey V.KUp [] -> Just (onZipper Z.moveUp ed)
-    V.EvKey (V.KChar 'a') [V.MCtrl] -> Just (onZipper Z.gotoBOL ed)
-    V.EvKey V.KHome [] -> Just (onZipper Z.gotoBOL ed)
-    V.EvKey (V.KChar 'e') [V.MCtrl] -> Just (onZipper Z.gotoEOL ed)
-    V.EvKey V.KEnd [] -> Just (onZipper Z.gotoEOL ed)
+    V.EvKey (V.KChar 'n') [V.MCtrl] -> Just (lineStep 1 ed)
+    V.EvKey V.KDown [] -> Just (lineStep 1 ed)
+    V.EvKey (V.KChar 'p') [V.MCtrl] -> Just (lineStep (-1) ed)
+    V.EvKey V.KUp [] -> Just (lineStep (-1) ed)
+    V.EvKey (V.KChar 'a') [V.MCtrl] -> Just (lineStart ed)
+    V.EvKey V.KHome [] -> Just (lineStart ed)
+    V.EvKey (V.KChar 'e') [V.MCtrl] -> Just (lineEnd ed)
+    V.EvKey V.KEnd [] -> Just (lineEnd ed)
     V.EvKey (V.KChar 'f') [V.MMeta] -> Just (moveTo (forwardWord ed) ed)
     V.EvKey (V.KChar 'b') [V.MMeta] -> Just (moveTo (backwardWord ed) ed)
     V.EvKey (V.KChar '<') [V.MMeta] -> Just (moveTo (0, 0) ed)
@@ -73,7 +74,37 @@ handleEmacs ev ed =
 
 -- Plain zipper movement; the mark (selection anchor) stays put.
 onZipper :: (Z.TextZipper T.Text -> Z.TextZipper T.Text) -> Modal.EdState -> Modal.EdState
-onZipper f ed = breakInsertRun ed {Modal.edZipper = f (Modal.edZipper ed)}
+onZipper f ed = breakInsertRun ed {Modal.edZipper = f (Modal.edZipper ed), Modal.edWantCol = Nothing}
+
+lineStep :: Int -> Modal.EdState -> Modal.EdState
+lineStep n ed =
+  let
+    (z, want) =
+      case Modal.screenLineActive ed of
+        Just opts ->
+          let
+            (moved, wanted, _) = Modal.screenLineStep Modal.BoundOpen opts n (Modal.edWantCol ed) (Modal.edZipper ed)
+          in
+            (moved, wanted)
+        Nothing ->
+          Modal.bufferLineStep Modal.BoundOpen (Modal.wrapOptsOf ed) n (Modal.edWantCol ed) (Modal.edZipper ed)
+  in
+    (breakInsertRun ed) {Modal.edZipper = z, Modal.edWantCol = Just want}
+
+lineStart :: Modal.EdState -> Modal.EdState
+lineStart ed =
+  case Modal.screenLineActive ed of
+    Just opts -> onZipper (Modal.screenLineStart opts) ed
+    Nothing -> onZipper Z.gotoBOL ed
+
+lineEnd :: Modal.EdState -> Modal.EdState
+lineEnd ed =
+  let
+    place = case Modal.screenLineActive ed of
+      Just opts -> Modal.screenLineLastCol Modal.BoundOpen opts
+      Nothing -> Z.gotoEOL
+  in
+    (onZipper place ed) {Modal.edWantCol = Just Modal.WantEnd}
 
 moveTo :: (Int, Int) -> Modal.EdState -> Modal.EdState
 moveTo pos = onZipper (Z.moveCursor pos)
@@ -99,7 +130,7 @@ selfInsert c ed =
       Just _ -> ed
       Nothing -> (pushUndo ed) {Modal.edInsertEntry = Just Modal.EntryI}
   in
-    armed {Modal.edZipper = Z.insertChar c (Modal.edZipper armed)}
+    armed {Modal.edZipper = Z.insertChar c (Modal.edZipper armed), Modal.edWantCol = Nothing}
 
 selfInsertText :: T.Text -> Modal.EdState -> Modal.EdState
 selfInsertText t ed =
@@ -108,7 +139,7 @@ selfInsertText t ed =
       Just _ -> ed
       Nothing -> (pushUndo ed) {Modal.edInsertEntry = Just Modal.EntryI}
   in
-    armed {Modal.edZipper = Z.insertMany t (Modal.edZipper armed)}
+    armed {Modal.edZipper = Z.insertMany t (Modal.edZipper armed), Modal.edWantCol = Nothing}
 
 destructive :: (Z.TextZipper T.Text -> Z.TextZipper T.Text) -> Modal.EdState -> Modal.EdState
 destructive f ed =
@@ -123,6 +154,7 @@ pushUndo ed =
     { Modal.edUndo = take 100 (Modal.edZipper ed : Modal.edUndo ed)
     , Modal.edRedo = []
     , Modal.edTouched = True
+    , Modal.edWantCol = Nothing
     }
 
 undoOnce :: Modal.EdState -> Modal.EdState
@@ -136,6 +168,7 @@ undoOnce ed =
           , Modal.edUndo = rest
           , Modal.edRedo = take 100 (Modal.edZipper ed : Modal.edRedo ed)
           , Modal.edSelAnchor = Nothing
+          , Modal.edWantCol = Nothing
           }
 
 -- C-k: kill to end of line, or the newline itself when already there.
@@ -148,12 +181,19 @@ killToEOL ed =
       (l : _) -> l
       [] -> T.empty
     backed = pushUndo (breakInsertRun ed)
+    killEnd = case Modal.screenLineActive ed of
+      Just opts ->
+        SoftWrap.wsEnd (SoftWrap.screenLineOf (SoftWrap.lineLayout opts line) col)
+      Nothing -> T.length line
   in
-    if col < T.length line
+    if col < killEnd
       then
         backed
-          { Modal.edZipper = Z.moveCursor (row, col) (Z.textZipper (replaceAt row (T.take col line) ls) Nothing)
-          , Modal.edKill = T.drop col line
+          { Modal.edZipper =
+              Z.moveCursor
+                (row, col)
+                (Z.textZipper (replaceAt row (T.take col line <> T.drop killEnd line) ls) Nothing)
+          , Modal.edKill = T.take (killEnd - col) (T.drop col line)
           }
       else
         backed

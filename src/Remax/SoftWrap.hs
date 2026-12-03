@@ -380,6 +380,8 @@ data SoftRow = SoftRow
   , srStart :: Int
   , srText :: T.Text
   , srEnd :: RowEnd
+  , srStartVcol :: !Int
+  , srLeadCols :: !Int
   }
 
 softRows :: Int -> [T.Text] -> [SoftRow]
@@ -394,6 +396,8 @@ lineSoftRows width i text =
         , srStart = wsStart seg
         , srText = T.take (wsEnd seg - wsStart seg) (T.drop (wsStart seg) text)
         , srEnd = if wsIsLast seg then LineEnds else LineContinues
+        , srStartVcol = wsStartVcol seg
+        , srLeadCols = wsLeadCols seg
         }
   in
     map row (wrapSegments (lineLayout (defaultWrapOpts width) text))
@@ -404,7 +408,7 @@ cursorSoftRow cr cc rows =
     pick found (ix, r) =
       if srLine r == cr && srStart r <= cc then (ix, r) else found
   in
-    List.foldl' pick (0, SoftRow cr 0 T.empty LineEnds) (zip [0 ..] (takeWhile (\r -> srLine r <= cr) rows))
+    List.foldl' pick (0, SoftRow cr 0 T.empty LineEnds 0 0) (zip [0 ..] (takeWhile (\r -> srLine r <= cr) rows))
 
 rowsFrom :: Int -> Int -> [T.Text] -> (Int, Int) -> (Int, Int)
 rowsFrom width n ls (cr, cc) =

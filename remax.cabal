@@ -330,6 +330,7 @@ test-suite retire
       Remax.Vi
       Remax.Emacs
       SoftWrapTest
+      ScreenLinesTest
   hs-source-dirs:
       test
       src

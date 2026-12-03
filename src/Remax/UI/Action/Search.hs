@@ -158,6 +158,7 @@ searchStep dir needle = do
                 { Modal.edZipper = Z.moveCursor (mr, mc + T.length needle - 1) (Modal.edZipper ed)
                 , Modal.edSelAnchor = Just (mr, mc)
                 , Modal.edSelKind = Modal.CharSel
+                , Modal.edWantCol = Nothing
                 }
           Nav.setEd i moved
           State.modify (\s -> Types.hidePullView s {Types.stMsg = " "})

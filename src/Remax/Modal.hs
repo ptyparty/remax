@@ -15,6 +15,9 @@
 module Remax.Modal
   ( Mode (..)
   , SelKind (..)
+  , WantCol (..)
+  , CursorBound (..)
+  , ScreenLineRegion (..)
   , EdState (..)
   , InsertEntry (..)
   , InsertResult (..)
@@ -32,9 +35,24 @@ module Remax.Modal
   , nextPos
   , prevPos
   , plainMove
-  , rowsBy
   , greedyWrap
   , selectionRows
+  , lineSelectionRows
+  , screenLineSelection
+  , screenLineRegion
+  , screenLineActive
+  , wrapOptsOf
+  , screenLineStep
+  , bufferLineStep
+  , screenLineStart
+  , screenLineFirstNonBlank
+  , screenLineLastCol
+  , screenLineEndInsert
+  , screenLineMid
+  , screenLineBounds
+  , insertStartPlace
+  , insertEndPlace
+  , deleteHalfOpen
   , charSelection
   , collapse
   , selectLine
@@ -63,6 +81,7 @@ module Remax.Modal
 
 import Data.Char qualified as Char
 import Data.List qualified as List
+import Data.List.NonEmpty qualified as NEL
 import Data.Maybe qualified as Maybe
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -73,7 +92,18 @@ import Remax.Zipper qualified as Z
 data Mode = Normal | Insert
   deriving (Eq, Show)
 
-data SelKind = CharSel | LineSel
+data SelKind = CharSel | LineSel | ScreenLineSel
+  deriving (Eq, Show)
+
+data WantCol = WantCol !Int | WantEnd
+  deriving (Eq, Show)
+
+data CursorBound = BoundOpen | BoundViNormal
+  deriving (Eq, Show)
+
+data ScreenLineRegion
+  = ScreenLineFull !Int !Int
+  | ScreenLinePartial !(Int, Int) !(Int, Int)
   deriving (Eq, Show)
 
 -- A prefix key waiting for its second half: g-goto, or a find/till
@@ -130,6 +160,7 @@ data EdState = EdState
   , edRecording :: [V.Event] -- keys of the open insert session, reversed
   , edLastInsert :: Maybe (InsertEntry, [V.Event]) -- what '.' replays
   , edRowLayout :: SoftWrap.RowLayout
+  , edWantCol :: Maybe WantCol
   }
 
 hasPending :: EdState -> Bool
@@ -172,6 +203,7 @@ newEdState row ls =
     , edRecording = []
     , edLastInsert = Nothing
     , edRowLayout = SoftWrap.LineRows
+    , edWantCol = Nothing
     }
 
 bufferLines :: EdState -> [T.Text]
@@ -193,12 +225,68 @@ cursorRC = Z.cursorPosition . edZipper
 selectionRows :: EdState -> Maybe (Int, Int)
 selectionRows st =
   case (edSelKind st, edSelAnchor st) of
-    (LineSel, Just (ar, _)) ->
-      let
-        r = fst (cursorRC st)
-      in
-        Just (min ar r, max ar r)
+    (LineSel, Just (ar, _)) -> Just (orderedRows ar (fst (cursorRC st)))
+    (ScreenLineSel, Just (ar, _)) -> Just (orderedRows ar (fst (cursorRC st)))
     _ -> Nothing
+
+orderedRows :: Int -> Int -> (Int, Int)
+orderedRows a b = (min a b, max a b)
+
+lineSelectionRows :: EdState -> Maybe (Int, Int)
+lineSelectionRows st =
+  case (edSelKind st, edSelAnchor st) of
+    (LineSel, Just (ar, _)) -> Just (orderedRows ar (fst (cursorRC st)))
+    _ -> Nothing
+
+screenLineSelection :: EdState -> Maybe ((Int, Int), (Int, Int))
+screenLineSelection st =
+  case (edSelKind st, edSelAnchor st) of
+    (ScreenLineSel, Just a) ->
+      let
+        c = cursorRC st
+      in
+        Just (min a c, max a c)
+    _ -> Nothing
+
+screenLineRegion :: SoftWrap.WrapOpts -> EdState -> (Int, Int) -> (Int, Int) -> ScreenLineRegion
+screenLineRegion opts st a b =
+  let
+    loPos = min a b
+    hiPos = max a b
+    ls = bufferLines st
+    loLine = lineAt ls (fst loPos)
+    hiLine = lineAt ls (fst hiPos)
+    start = (fst loPos, SoftWrap.wsStart (SoftWrap.screenLineOf (SoftWrap.lineLayout opts loLine) (snd loPos)))
+    end = (fst hiPos, SoftWrap.wsEnd (SoftWrap.screenLineOf (SoftWrap.lineLayout opts hiLine) (snd hiPos)))
+  in
+    if snd start == 0 && snd end == T.length hiLine
+      then ScreenLineFull (fst loPos) (fst hiPos)
+      else ScreenLinePartial start end
+
+screenLineActive :: EdState -> Maybe SoftWrap.WrapOpts
+screenLineActive st =
+  case edRowLayout st of
+    SoftWrap.WrappedRows opts SoftWrap.ScreenLineOn -> Just opts
+    _ -> Nothing
+
+wrapOptsOf :: EdState -> Maybe SoftWrap.WrapOpts
+wrapOptsOf st =
+  case edRowLayout st of
+    SoftWrap.WrappedRows opts _ -> Just opts
+    SoftWrap.LineRows -> Nothing
+
+screenSelectionRegion :: EdState -> Maybe ScreenLineRegion
+screenSelectionRegion st = do
+  (lo, hi) <- screenLineSelection st
+  pure $ case wrapOptsOf st of
+    Just opts -> screenLineRegion opts st lo hi
+    Nothing -> ScreenLineFull (fst lo) (fst hi)
+
+linewiseRegion :: EdState -> Maybe ScreenLineRegion
+linewiseRegion st =
+  case lineSelectionRows st of
+    Just (lo, hi) -> Just (ScreenLineFull lo hi)
+    Nothing -> screenSelectionRegion st
 
 -- An inclusive character span, ordered. A char-wise selection always
 -- covers at least the cursor's own cell, the way helix draws it.
@@ -257,16 +345,16 @@ handlePlain ev st =
       V.EvKey (V.KChar 'F') [] -> Just st {edPending = PendingFind FindBack}
       V.EvKey (V.KChar 't') [] -> Just st {edPending = PendingFind TillFwd}
       V.EvKey (V.KChar 'T') [] -> Just st {edPending = PendingFind TillBack}
-      V.EvKey V.KHome [] -> move Z.gotoBOL
-      V.EvKey V.KEnd [] -> move Z.gotoEOL
+      V.EvKey V.KHome [] -> Just (lineStartMove st)
+      V.EvKey V.KEnd [] -> Just (lineEndMove st)
       V.EvKey (V.KChar 'h') [] -> move Z.moveLeft
       V.EvKey V.KLeft [] -> move Z.moveLeft
       V.EvKey (V.KChar 'l') [] -> move Z.moveRight
       V.EvKey V.KRight [] -> move Z.moveRight
-      V.EvKey (V.KChar 'j') [] -> move (rowsBy 1 st)
-      V.EvKey V.KDown [] -> move (rowsBy 1 st)
-      V.EvKey (V.KChar 'k') [] -> move (rowsBy (-1) st)
-      V.EvKey V.KUp [] -> move (rowsBy (-1) st)
+      V.EvKey (V.KChar 'j') [] -> Just (verticalMove (defaultVertical st) 1 st)
+      V.EvKey V.KDown [] -> Just (verticalMove (defaultVertical st) 1 st)
+      V.EvKey (V.KChar 'k') [] -> Just (verticalMove (defaultVertical st) (-1) st)
+      V.EvKey V.KUp [] -> Just (verticalMove (defaultVertical st) (-1) st)
       V.EvKey (V.KChar 'w') [] -> Just (selectMove wordForwardSel st)
       V.EvKey (V.KChar 'e') [] -> Just (selectMove wordEndSel st)
       V.EvKey (V.KChar 'b') [] -> Just (selectMove wordBackSel st)
@@ -278,8 +366,8 @@ handlePlain ev st =
       V.EvKey (V.KChar 'c') [] -> Just (changeSel st)
       V.EvKey (V.KChar 'i') [] -> Just (enterInsert EntryI id st)
       V.EvKey (V.KChar 'a') [] -> Just (enterInsert EntryAppend Z.moveRight st)
-      V.EvKey (V.KChar 'I') [] -> Just (enterInsert EntryBOL Z.gotoBOL st)
-      V.EvKey (V.KChar 'A') [] -> Just (enterInsert EntryEOL Z.gotoEOL st)
+      V.EvKey (V.KChar 'I') [] -> Just (enterInsert EntryBOL (insertStartPlace st) st)
+      V.EvKey (V.KChar 'A') [] -> Just (enterInsert EntryEOL (insertEndPlace st) st)
       V.EvKey (V.KChar 'o') [] -> Just (openLine 1 st)
       V.EvKey (V.KChar 'O') [] -> Just (openLine 0 st)
       V.EvKey (V.KChar '~') [] -> Just (toggleCase st)
@@ -315,9 +403,11 @@ yankInto st =
       (l : _) -> l
       [] -> T.empty
   in
-    case selectionRows st of
-      Just (lo, hi) ->
+    case linewiseRegion st of
+      Just (ScreenLineFull lo hi) ->
         st {edKill = T.unlines (map rowText [lo .. hi])}
+      Just (ScreenLinePartial from to) ->
+        st {edKill = halfOpenText ls from to <> "\n"}
       Nothing ->
         case charSelection st of
           Just ((lr, lc), (hr, hc)) ->
@@ -372,6 +462,7 @@ pasteSel offset st =
                 , edSelAnchor = Just (at, 0)
                 , edSelKind = LineSel
                 , edExtend = False
+                , edWantCol = Nothing
                 }
           else
             let
@@ -390,6 +481,7 @@ pasteSel offset st =
                 , edSelAnchor = Just start
                 , edSelKind = CharSel
                 , edExtend = False
+                , edWantCol = Nothing
                 }
 
 -- The g-goto menu: line start/end, first non-blank, file start/end.
@@ -397,19 +489,15 @@ pasteSel offset st =
 handleG :: V.Event -> EdState -> EdState
 handleG ev st =
   let
-    firstNonBlank z =
-      let
-        col = T.length (T.takeWhile Char.isSpace (Z.currentLine z))
-        row = fst (Z.cursorPosition z)
-      in
-        Z.moveCursor (row, col) z
     lastLineEnd z =
-      Z.gotoEOL (Z.moveCursor (max 0 (length (Z.getText z) - 1), 0) z)
+      Z.gotoEOL (Z.moveCursor (max 0 (Z.lineCount z - 1), 0) z)
   in
     case ev of
-      V.EvKey (V.KChar 'h') [] -> plainMove Z.gotoBOL st
-      V.EvKey (V.KChar 'l') [] -> plainMove Z.gotoEOL st
-      V.EvKey (V.KChar 's') [] -> plainMove firstNonBlank st
+      V.EvKey (V.KChar 'h') [] -> lineStartMove st
+      V.EvKey (V.KChar 'l') [] -> lineEndMove st
+      V.EvKey (V.KChar 's') [] -> plainMove (firstNonBlankPlace st) st
+      V.EvKey (V.KChar 'j') [] -> verticalMove (alternateVertical st) 1 st
+      V.EvKey (V.KChar 'k') [] -> verticalMove (alternateVertical st) (-1) st
       V.EvKey (V.KChar 'g') [] -> plainMove (Z.moveCursor (0, 0)) st
       V.EvKey (V.KChar 'e') [] -> plainMove lastLineEnd st
       _ -> st
@@ -434,32 +522,38 @@ replaceSel c st =
         (mid, post) = T.splitAt (e + 1 - s) rest
       in
         pre <> T.map (const c) mid <> post
-    spanFor r l = case (edSelKind st, edSelAnchor st) of
-      (LineSel, Just (ar, _)) ->
-        let
-          lo = min ar cr
-          hi = max ar cr
-        in
-          if r >= lo && r <= hi && not (T.null l)
-            then Just (0, T.length l - 1)
-            else Nothing
-      (CharSel, Just a) ->
-        let
-          (loPos, hiPos) = (min a (cr, cc), max a (cr, cc))
-          (lr, lc) = loPos
-          (hr, hc) = hiPos
-        in
-          if r < lr || r > hr || T.null l
-            then Nothing
-            else
-              Just
-                ( if r == lr then lc else 0
-                , if r == hr then min hc (T.length l - 1) else T.length l - 1
-                )
-      _ ->
-        if r == cr && cc < T.length l
-          then Just (cc, cc)
+    spanFor r l = case linewiseRegion st of
+      Just (ScreenLineFull lo hi) ->
+        if r >= lo && r <= hi && not (T.null l)
+          then Just (0, T.length l - 1)
           else Nothing
+      Just (ScreenLinePartial (lr, lc) (hr, hc)) ->
+        let
+          from = if r == lr then lc else 0
+          to = if r == hr then hc else T.length l
+        in
+          if r < lr || r > hr || from >= to
+            then Nothing
+            else Just (from, to - 1)
+      Nothing ->
+        case (edSelKind st, edSelAnchor st) of
+          (CharSel, Just a) ->
+            let
+              (loPos, hiPos) = (min a (cr, cc), max a (cr, cc))
+              (lr, lc) = loPos
+              (hr, hc) = hiPos
+            in
+              if r < lr || r > hr || T.null l
+                then Nothing
+                else
+                  Just
+                    ( if r == lr then lc else 0
+                    , if r == hr then min hc (T.length l - 1) else T.length l - 1
+                    )
+          _ ->
+            if r == cr && cc < T.length l
+              then Just (cc, cc)
+              else Nothing
     replaceLine (r, l) = case spanFor r l of
       Just (s, e) -> replaceSpan s e l
       Nothing -> l
@@ -470,6 +564,7 @@ replaceSel c st =
       , edUndo = snapshot st
       , edRedo = []
       , edTouched = True
+      , edWantCol = Nothing
       }
 
 -- f/F/t/T with their target character: the crossed span becomes the
@@ -483,13 +578,18 @@ handleFind kind ev st =
 applyFind :: FindKind -> Char -> EdState -> EdState
 applyFind kind c st =
   let
-    ls = bufferLines st
     pos = cursorRC st
-    found = case kind of
-      FindFwd -> findForward ls pos c
-      TillFwd -> fmap (stepBack ls) (findForward ls pos c)
-      FindBack -> findBackward ls pos c
-      TillBack -> fmap (stepFwd ls) (findBackward ls pos c)
+    found = case screenLineActive st of
+      Just opts -> fmap (\col -> (fst pos, col)) (findOnScreenLine opts kind c (edZipper st))
+      Nothing ->
+        let
+          ls = bufferLines st
+        in
+          case kind of
+            FindFwd -> findForward ls pos c
+            TillFwd -> fmap (stepBack ls) (findForward ls pos c)
+            FindBack -> findBackward ls pos c
+            TillBack -> fmap (stepFwd ls) (findBackward ls pos c)
   in
     case found of
       Nothing -> st
@@ -504,7 +604,29 @@ applyFind kind c st =
             { edZipper = Z.moveCursor (r, col) (edZipper st)
             , edSelAnchor = Just anchor
             , edSelKind = CharSel
+            , edWantCol = Nothing
             }
+
+findOnScreenLine :: SoftWrap.WrapOpts -> FindKind -> Char -> Z.TextZipper T.Text -> Maybe Int
+findOnScreenLine opts kind c z =
+  let
+    (_, col) = Z.cursorPosition z
+    (start, end) = screenLineBounds opts z
+    line = Z.currentLine z
+    forwardHit =
+      fmap
+        (+ (col + 1))
+        (T.findIndex (== c) (T.take (end - col - 1) (T.drop (col + 1) line)))
+    backwardHit =
+      fmap
+        (+ start)
+        (lastIndexOf c (T.take (col - start) (T.drop start line)))
+  in
+    case kind of
+      FindFwd -> forwardHit
+      TillFwd -> fmap (subtract 1) forwardHit
+      FindBack -> backwardHit
+      TillBack -> fmap (+ 1) backwardHit
 
 -- Word vocabularies ------------------------------------------------------------
 
@@ -665,21 +787,285 @@ stepFwd ls (r, c)
 
 collapse :: EdState -> EdState
 collapse st =
-  st {edSelAnchor = Nothing, edExtend = False, edSelKind = CharSel}
+  st {edSelAnchor = Nothing, edExtend = False, edSelKind = CharSel, edWantCol = Nothing}
 
 -- hjkl and arrows: collapse and move, unless v-extend is on.
 plainMove :: (Z.TextZipper T.Text -> Z.TextZipper T.Text) -> EdState -> EdState
 plainMove f st
-  | edExtend st = st {edZipper = f (edZipper st)}
+  | edExtend st = st {edZipper = f (edZipper st), edWantCol = Nothing}
   | otherwise = (collapse st) {edZipper = f (edZipper st)}
 
-rowsBy :: Int -> EdState -> Z.TextZipper T.Text -> Z.TextZipper T.Text
-rowsBy n st z =
-  case edRowLayout st of
-    SoftWrap.LineRows ->
-      foldr ($) z (replicate (abs n) (if n < 0 then Z.moveUp else Z.moveDown))
-    SoftWrap.WrappedRows opts _ ->
-      Z.moveCursor (SoftWrap.rowsFrom (SoftWrap.woWidth opts) n (Z.getText z) (Z.cursorPosition z)) z
+firstNonBlankPlace :: EdState -> Z.TextZipper T.Text -> Z.TextZipper T.Text
+firstNonBlankPlace st =
+  case screenLineActive st of
+    Just opts -> screenLineFirstNonBlank opts
+    Nothing ->
+      \z ->
+        Z.moveCursor
+          (fst (Z.cursorPosition z), T.length (T.takeWhile Char.isSpace (Z.currentLine z)))
+          z
+
+lineStartPlace :: EdState -> Z.TextZipper T.Text -> Z.TextZipper T.Text
+lineStartPlace st =
+  case screenLineActive st of
+    Just opts -> screenLineStart opts
+    Nothing -> Z.gotoBOL
+
+lineEndPlace :: EdState -> Z.TextZipper T.Text -> Z.TextZipper T.Text
+lineEndPlace st =
+  case screenLineActive st of
+    Just opts -> screenLineLastCol BoundOpen opts
+    Nothing -> Z.gotoEOL
+
+insertStartPlace :: EdState -> Z.TextZipper T.Text -> Z.TextZipper T.Text
+insertStartPlace = firstNonBlankPlace
+
+insertEndPlace :: EdState -> Z.TextZipper T.Text -> Z.TextZipper T.Text
+insertEndPlace st =
+  case screenLineActive st of
+    Just opts -> screenLineEndInsert opts
+    Nothing -> Z.gotoEOL
+
+lineStartMove :: EdState -> EdState
+lineStartMove st = plainMove (lineStartPlace st) st
+
+lineEndMove :: EdState -> EdState
+lineEndMove st = (plainMove (lineEndPlace st) st) {edWantCol = Just WantEnd}
+
+data Vertical = ByBufferLine | ByScreenLine
+
+defaultVertical :: EdState -> Vertical
+defaultVertical st =
+  case screenLineActive st of
+    Just _ -> ByScreenLine
+    Nothing -> ByBufferLine
+
+alternateVertical :: EdState -> Vertical
+alternateVertical st =
+  case screenLineActive st of
+    Just _ -> ByBufferLine
+    Nothing -> ByScreenLine
+
+verticalMove :: Vertical -> Int -> EdState -> EdState
+verticalMove unit n st =
+  let
+    (z, want) =
+      case (unit, wrapOptsOf st) of
+        (ByScreenLine, Just opts) ->
+          let
+            (moved, wanted, _) = screenLineStep BoundOpen opts n (edWantCol st) (edZipper st)
+          in
+            (moved, wanted)
+        _ -> bufferLineStep BoundOpen (wrapOptsOf st) n (edWantCol st) (edZipper st)
+    base = if edExtend st then st else collapse st
+  in
+    base {edZipper = z, edWantCol = Just want}
+
+data Place = Place
+  { plMoved :: !Int
+  , plLayout :: SoftWrap.LineLayout
+  , plBefore :: [SoftWrap.WrapSeg]
+  , plSeg :: SoftWrap.WrapSeg
+  , plAfter :: [SoftWrap.WrapSeg]
+  }
+
+lineSegments :: SoftWrap.LineLayout -> NEL.NonEmpty SoftWrap.WrapSeg
+lineSegments layout =
+  let
+    nonEmptySegs = filter (\s -> SoftWrap.wsStart s < SoftWrap.wsEnd s) (SoftWrap.wrapSegments layout)
+  in
+    case NEL.nonEmpty nonEmptySegs of
+      Just segs -> segs
+      Nothing -> NEL.singleton (SoftWrap.screenLineOf layout 0)
+
+firstPlace :: SoftWrap.WrapOpts -> Int -> T.Text -> Place
+firstPlace opts moved line =
+  let
+    layout = SoftWrap.lineLayout opts line
+    segs = lineSegments layout
+  in
+    Place moved layout [] (NEL.head segs) (NEL.tail segs)
+
+lastPlace :: SoftWrap.WrapOpts -> Int -> T.Text -> Place
+lastPlace opts moved line =
+  let
+    layout = SoftWrap.lineLayout opts line
+    segs = lineSegments layout
+  in
+    Place moved layout (reverse (NEL.init segs)) (NEL.last segs) []
+
+placeAt :: SoftWrap.WrapOpts -> T.Text -> Int -> Place
+placeAt opts line col =
+  let
+    layout = SoftWrap.lineLayout opts line
+    segs = NEL.toList (lineSegments layout)
+    targetRow = SoftWrap.wsScreenRow (SoftWrap.screenLineOf layout col)
+  in
+    case List.break (\s -> SoftWrap.wsScreenRow s == targetRow) segs of
+      (before, seg : after) -> Place 0 layout (reverse before) seg after
+      _ -> firstPlace opts 0 line
+
+descend :: SoftWrap.WrapOpts -> Int -> Place -> [T.Text] -> Place
+descend opts n place below
+  | n <= 0 = place
+  | otherwise =
+      case (plAfter place, below) of
+        (seg : rest, _) ->
+          descend opts (n - 1) place {plBefore = plSeg place : plBefore place, plSeg = seg, plAfter = rest} below
+        ([], next : more) -> descend opts (n - 1) (firstPlace opts (plMoved place + 1) next) more
+        ([], []) -> place
+
+ascend :: SoftWrap.WrapOpts -> Int -> Place -> [T.Text] -> Place
+ascend opts n place above
+  | n <= 0 = place
+  | otherwise =
+      case (plBefore place, above) of
+        (seg : rest, _) ->
+          ascend opts (n - 1) place {plBefore = rest, plSeg = seg, plAfter = plSeg place : plAfter place} above
+        ([], prev : more) -> ascend opts (n - 1) (lastPlace opts (plMoved place - 1) prev) more
+        ([], []) -> place
+
+segmentLastCol :: CursorBound -> SoftWrap.WrapSeg -> Int
+segmentLastCol bound seg =
+  case (bound, SoftWrap.wsIsLast seg) of
+    (BoundOpen, True) -> SoftWrap.wsEnd seg
+    _ -> max (SoftWrap.wsStart seg) (SoftWrap.wsEnd seg - 1)
+
+widthOf :: SoftWrap.WrapOpts -> Int
+widthOf opts = max 1 (SoftWrap.woWidth opts)
+
+landingCol :: CursorBound -> SoftWrap.WrapOpts -> WantCol -> Place -> Int
+landingCol bound opts want place =
+  let
+    seg = plSeg place
+    lastCol = segmentLastCol bound seg
+    w = widthOf opts
+  in
+    case want of
+      WantEnd -> lastCol
+      WantCol c ->
+        let
+          target = SoftWrap.wsScreenRow seg * w + (c `mod` w)
+        in
+          max (SoftWrap.wsStart seg) (min lastCol (SoftWrap.windowColumnAt (plLayout place) target))
+
+screenLineStep ::
+  CursorBound ->
+  SoftWrap.WrapOpts ->
+  Int ->
+  Maybe WantCol ->
+  Z.TextZipper T.Text ->
+  (Z.TextZipper T.Text, WantCol, Bool)
+screenLineStep bound opts delta mWant z =
+  let
+    w = widthOf opts
+    col = snd (Z.cursorPosition z)
+    start = placeAt opts (Z.currentLine z) col
+    hereVcol = SoftWrap.windowColumn (plLayout start) col
+    want = Maybe.fromMaybe (WantCol hereVcol) mWant
+    end =
+      case compare delta 0 of
+        GT -> descend opts delta start (Z.linesBelow z)
+        LT -> ascend opts (negate delta) start (Z.linesAbove z)
+        EQ -> start
+    moved =
+      plMoved end /= 0 || SoftWrap.wsScreenRow (plSeg end) /= SoftWrap.wsScreenRow (plSeg start)
+    nextWant =
+      case want of
+        WantEnd -> WantEnd
+        WantCol c -> WantCol (SoftWrap.wsScreenRow (plSeg end) * w + (c `mod` w))
+  in
+    if moved
+      then (Z.stepLines (plMoved end) (landingCol bound opts want end) z, nextWant, True)
+      else (z, want, False)
+
+bufferLineStep ::
+  CursorBound ->
+  Maybe SoftWrap.WrapOpts ->
+  Int ->
+  Maybe WantCol ->
+  Z.TextZipper T.Text ->
+  (Z.TextZipper T.Text, WantCol)
+bufferLineStep bound mOpts delta mWant z =
+  let
+    col = snd (Z.cursorPosition z)
+    here = case mOpts of
+      Just opts -> SoftWrap.windowColumn (SoftWrap.lineLayout opts (Z.currentLine z)) col
+      Nothing -> col
+    want = Maybe.fromMaybe (WantCol here) mWant
+    target = Z.stepLines delta 0 z
+    line = Z.currentLine target
+    len = T.length line
+    lastCol =
+      case bound of
+        BoundOpen -> len
+        BoundViNormal -> max 0 (len - 1)
+    wanted =
+      case want of
+        WantEnd -> lastCol
+        WantCol c ->
+          min lastCol $
+            case mOpts of
+              Just opts -> SoftWrap.windowColumnAt (SoftWrap.lineLayout opts line) c
+              Nothing -> c
+  in
+    if fst (Z.cursorPosition target) == fst (Z.cursorPosition z)
+      then (z, want)
+      else (Z.stepLines 0 wanted target, want)
+
+cursorSegment :: SoftWrap.WrapOpts -> Z.TextZipper T.Text -> (SoftWrap.LineLayout, SoftWrap.WrapSeg)
+cursorSegment opts z =
+  let
+    layout = SoftWrap.lineLayout opts (Z.currentLine z)
+  in
+    (layout, SoftWrap.screenLineOf layout (snd (Z.cursorPosition z)))
+
+screenLineStart :: SoftWrap.WrapOpts -> Z.TextZipper T.Text -> Z.TextZipper T.Text
+screenLineStart opts z =
+  Z.moveCursor (fst (Z.cursorPosition z), SoftWrap.wsStart (snd (cursorSegment opts z))) z
+
+screenLineFirstNonBlank :: SoftWrap.WrapOpts -> Z.TextZipper T.Text -> Z.TextZipper T.Text
+screenLineFirstNonBlank opts z =
+  let
+    seg = snd (cursorSegment opts z)
+    start = SoftWrap.wsStart seg
+    end = SoftWrap.wsEnd seg
+    inside = T.take (end - start) (T.drop start (Z.currentLine z))
+    col = start + T.length (T.takeWhile Char.isSpace inside)
+    capped = if SoftWrap.wsIsLast seg then col else min col (max start (end - 1))
+  in
+    Z.moveCursor (fst (Z.cursorPosition z), capped) z
+
+screenLineLastCol :: CursorBound -> SoftWrap.WrapOpts -> Z.TextZipper T.Text -> Z.TextZipper T.Text
+screenLineLastCol bound opts z =
+  Z.moveCursor (fst (Z.cursorPosition z), segmentLastCol bound (snd (cursorSegment opts z))) z
+
+screenLineEndInsert :: SoftWrap.WrapOpts -> Z.TextZipper T.Text -> Z.TextZipper T.Text
+screenLineEndInsert opts z =
+  let
+    (row, col) = Z.cursorPosition z
+    layout = SoftWrap.lineLayout opts (Z.currentLine z)
+  in
+    Z.moveCursor (row, SoftWrap.screenLineEnd layout (Z.currentLine z) col) z
+
+screenLineMid :: CursorBound -> SoftWrap.WrapOpts -> Z.TextZipper T.Text -> Z.TextZipper T.Text
+screenLineMid bound opts z =
+  let
+    (layout, seg) = cursorSegment opts z
+    width = widthOf opts
+    target = SoftWrap.wsScreenRow seg * width + width `div` 2
+    col = SoftWrap.windowColumnAt layout target
+  in
+    Z.moveCursor
+      (fst (Z.cursorPosition z), max (SoftWrap.wsStart seg) (min (segmentLastCol bound seg) col))
+      z
+
+screenLineBounds :: SoftWrap.WrapOpts -> Z.TextZipper T.Text -> (Int, Int)
+screenLineBounds opts z =
+  let
+    seg = snd (cursorSegment opts z)
+  in
+    (SoftWrap.wsStart seg, SoftWrap.wsEnd seg)
 
 -- Word motions: the traversed span becomes the selection (anchor at the
 -- old cursor), matching helix's selection-first model.
@@ -696,6 +1082,7 @@ selectMove f st =
       { edZipper = f (edZipper st)
       , edSelAnchor = Just anchor
       , edSelKind = CharSel
+      , edWantCol = Nothing
       }
 
 toggleExtend :: EdState -> EdState
@@ -714,24 +1101,39 @@ toggleExtend st
 selectWholeFile :: EdState -> EdState
 selectWholeFile st =
   let
-    lastRow = max 0 (length (bufferLines st) - 1)
+    lastRow = max 0 (bufferLineCount st - 1)
   in
     st
       { edZipper = Z.moveCursor (lastRow, 0) (edZipper st)
       , edSelAnchor = Just (0, 0)
       , edSelKind = LineSel
+      , edWantCol = Nothing
       }
 
 -- First x selects the current line; each further x extends downward.
 selectLine :: EdState -> EdState
 selectLine st =
-  case (edSelKind st, edSelAnchor st) of
-    (LineSel, Just _) -> st {edZipper = Z.moveDown (edZipper st)}
-    _ ->
-      st
-        { edSelAnchor = Just (fst (cursorRC st), 0)
-        , edSelKind = LineSel
-        }
+  let
+    stepped (z, want) = st {edZipper = z, edWantCol = Just want}
+    oneLineDown = stepped (bufferLineStep BoundOpen (wrapOptsOf st) 1 (edWantCol st) (edZipper st))
+  in
+    case (edSelKind st, edSelAnchor st, screenLineActive st) of
+      (ScreenLineSel, Just _, Just opts) ->
+        let
+          (z, want, _) = screenLineStep BoundOpen opts 1 (edWantCol st) (edZipper st)
+        in
+          stepped (z, want)
+      (LineSel, Just _, _) -> oneLineDown
+      (_, _, Just opts) ->
+        st
+          { edSelAnchor = Just (fst (cursorRC st), SoftWrap.wsStart (snd (cursorSegment opts (edZipper st))))
+          , edSelKind = ScreenLineSel
+          }
+      _ ->
+        st
+          { edSelAnchor = Just (fst (cursorRC st), 0)
+          , edSelKind = LineSel
+          }
 
 -- Open an insert session: mode, undo snapshot, and a fresh recording so
 -- '.' can replay it later.
@@ -762,8 +1164,8 @@ repeatInsert st =
         entered = case entry of
           EntryI -> enterInsert EntryI id st
           EntryAppend -> enterInsert EntryAppend Z.moveRight st
-          EntryBOL -> enterInsert EntryBOL Z.gotoBOL st
-          EntryEOL -> enterInsert EntryEOL Z.gotoEOL st
+          EntryBOL -> enterInsert EntryBOL (insertStartPlace st) st
+          EntryEOL -> enterInsert EntryEOL (insertEndPlace st) st
           EntryBelow -> openLine 1 st
           EntryAbove -> openLine 0 st
           EntryChange -> changeSel st
@@ -779,10 +1181,37 @@ repeatInsert st =
           , edLastInsert = edLastInsert st
           }
 
+halfOpenText :: [T.Text] -> (Int, Int) -> (Int, Int) -> T.Text
+halfOpenText ls (lr, lc) (hr, hc) =
+  if lr == hr
+    then T.take (hc - lc) (T.drop lc (lineAt ls lr))
+    else
+      T.intercalate
+        "\n"
+        ( T.drop lc (lineAt ls lr)
+            : map (lineAt ls) [lr + 1 .. hr - 1]
+            ++ [T.take hc (lineAt ls hr)]
+        )
+
+deleteHalfOpen :: (Int, Int) -> (Int, Int) -> EdState -> EdState
+deleteHalfOpen (lr, lc) (hr, hc) st =
+  let
+    ls = bufferLines st
+    joined = T.take lc (lineAt ls lr) <> T.drop hc (lineAt ls hr)
+    kept = take lr ls ++ [joined] ++ drop (hr + 1) ls
+  in
+    (collapse st)
+      { edZipper = Z.moveCursor (lr, min lc (T.length joined)) (Z.textZipper kept Nothing)
+      , edUndo = snapshot st
+      , edRedo = []
+      , edTouched = True
+      }
+
 deleteSel :: EdState -> EdState
 deleteSel st =
-  case selectionRows st of
-    Just (lo, hi) -> replaceRows lo hi [] st
+  case linewiseRegion st of
+    Just (ScreenLineFull lo hi) -> replaceRows lo hi [] st
+    Just (ScreenLinePartial from to) -> deleteHalfOpen from to st
     Nothing ->
       case charSpanToAct st of
         Just (lo, hi) -> deleteCharRange lo hi st
@@ -790,8 +1219,9 @@ deleteSel st =
 
 changeSel :: EdState -> EdState
 changeSel st =
-  case selectionRows st of
-    Just (lo, hi) -> beginInsert EntryChange (replaceRows lo hi [""] st)
+  case linewiseRegion st of
+    Just (ScreenLineFull lo hi) -> beginInsert EntryChange (replaceRows lo hi [""] st)
+    Just (ScreenLinePartial from to) -> beginInsert EntryChange (deleteHalfOpen from to st)
     Nothing ->
       case charSpanToAct st of
         Just (lo, hi) -> beginInsert EntryChange (deleteCharRange lo hi st)
@@ -931,6 +1361,7 @@ indentLines dir st =
       , edUndo = snapshot st
       , edRedo = []
       , edTouched = True
+      , edWantCol = Nothing
       }
 
 reflowWidth :: Int
@@ -1044,22 +1475,18 @@ mapSelChars f st =
   let
     (cr, cc) = cursorRC st
     ls = bufferLines st
-    ((lr, lc), (hr, hc)) =
-      case (edSelKind st, edSelAnchor st) of
-        (LineSel, Just (ar, _)) ->
-          let
-            lo = min ar cr
-            hi = max ar cr
-          in
-            ((lo, 0), (hi, max 0 (T.length (lineAt ls hi) - 1)))
-        _ ->
+    ((lr, lc), (hr, hcExclusive)) =
+      case linewiseRegion st of
+        Just (ScreenLineFull lo hi) -> ((lo, 0), (hi, T.length (lineAt ls hi)))
+        Just (ScreenLinePartial from to) -> (from, to)
+        Nothing ->
           case charSelection st of
-            Just spanPair -> spanPair
-            Nothing -> ((cr, cc), (cr, cc))
+            Just (from, (hr0, hc0)) -> (from, (hr0, hc0 + 1))
+            Nothing -> ((cr, cc), (cr, cc + 1))
     flipSpan s e l =
       let
         (pre, rest) = T.splitAt s l
-        (mid, post) = T.splitAt (e + 1 - s) rest
+        (mid, post) = T.splitAt (e - s) rest
       in
         pre <> T.map f mid <> post
     flipLine (r, l)
@@ -1067,7 +1494,7 @@ mapSelChars f st =
       | otherwise =
           flipSpan
             (if r == lr then lc else 0)
-            (if r == hr then hc else max 0 (T.length l - 1))
+            (if r == hr then hcExclusive else T.length l)
             l
     newLs = map flipLine (zip [0 ..] ls)
   in
@@ -1076,6 +1503,7 @@ mapSelChars f st =
       , edUndo = snapshot st
       , edRedo = []
       , edTouched = True
+      , edWantCol = Nothing
       }
 
 undo :: EdState -> EdState
@@ -1110,7 +1538,10 @@ handleInsert ev st =
   let
     edit f =
       InsertHandled
-        st {edZipper = f (edZipper st), edRecording = ev : edRecording st}
+        st {edZipper = f (edZipper st), edRecording = ev : edRecording st, edWantCol = Nothing}
+    editVertical n =
+      InsertHandled
+        (verticalMove (defaultVertical st) n st) {edRecording = ev : edRecording st}
   in
     case ev of
       V.EvKey V.KEsc [] ->
@@ -1130,8 +1561,8 @@ handleInsert ev st =
       V.EvKey V.KDel [] -> edit Z.deleteChar
       V.EvKey V.KLeft [] -> edit Z.moveLeft
       V.EvKey V.KRight [] -> edit Z.moveRight
-      V.EvKey V.KUp [] -> edit (rowsBy (-1) st)
-      V.EvKey V.KDown [] -> edit (rowsBy 1 st)
+      V.EvKey V.KUp [] -> editVertical (-1)
+      V.EvKey V.KDown [] -> editVertical 1
       V.EvPaste bytes -> edit (Z.insertMany (TE.decodeUtf8Lenient bytes))
       _ -> InsertUnhandled
 
@@ -1284,6 +1715,7 @@ selectRun side cls st =
           , edSelAnchor = Just (row, a)
           , edSelKind = CharSel
           , edExtend = False
+          , edWantCol = Nothing
           }
 
 -- The two halves a character asks for. Either side names the pair, and
@@ -1353,6 +1785,7 @@ reshapeTo ls pos st =
     , edUndo = snapshot st
     , edRedo = []
     , edTouched = True
+    , edWantCol = Nothing
     }
 
 withLine :: Int -> (T.Text -> T.Text) -> [T.Text] -> [T.Text]
@@ -1432,4 +1865,5 @@ selectPair side (orow, ocol) (crow, ccol) st =
           , edSelAnchor = Just anchor
           , edSelKind = CharSel
           , edExtend = False
+          , edWantCol = Nothing
           }

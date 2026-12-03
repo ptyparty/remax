@@ -26,7 +26,6 @@ import Remax.Clipboard qualified as Clipboard
 import Remax.Config qualified as Config
 import Remax.Emacs qualified as Emacs
 import Remax.Modal qualified as Modal
-import Remax.SoftWrap qualified as SoftWrap
 import Remax.Store qualified as Store
 import Remax.UI.Action.Agent qualified as AgentAction
 import Remax.UI.Action.Cite qualified as CiteAction
@@ -170,27 +169,6 @@ reanchorBody = do
             in
               Brick.setTop (Brick.viewportScroll Types.BodyVP) (max 0 (Brick._vpTop vp - delta))
           Nothing -> pure ()
-
-bodyRowLayout :: Types.St -> Types.FileView -> Brick.EventM Types.Name Types.St SoftWrap.RowLayout
-bodyRowLayout st fv =
-  if Types.stSoftWrap st
-    then do
-      mvp <- Brick.lookupViewport Types.BodyVP
-      columns <- View.terminalColumns
-      let
-        trayWidth =
-          if Types.stTray st && not (null (Types.stFiles st))
-            then TrayModel.trayWidth
-            else 0
-        paneWidth = case mvp of
-          Just vp | fst (Brick._vpSize vp) > 0 -> fst (Brick._vpSize vp)
-          _ -> max 1 (columns - trayWidth)
-        screenLines =
-          if Types.effectiveScreenLines st
-            then SoftWrap.ScreenLineOn
-            else SoftWrap.ScreenLineOff
-      pure (SoftWrap.WrappedRows (SoftWrap.defaultWrapOpts (View.bodyContentWidth paneWidth fv)) screenLines)
-    else pure SoftWrap.LineRows
 
 data WheelTarget = WheelBody | WheelTray | WheelNowhere
 
@@ -517,7 +495,7 @@ handleModalKey ev = do
   let
     i = Types.stCurF st
     fv = Types.stFiles st !! i
-  layout <- bodyRowLayout st fv
+  layout <- Nav.bodyRowLayout st fv
   let
     -- the kill slot is session state: whatever was yanked anywhere is
     -- pasteable here
@@ -878,7 +856,7 @@ pasteKey ::
 pasteKey deliver i ev = do
   Nav.pullClipboard
   st <- State.get
-  layout <- bodyRowLayout st (Types.stFiles st !! i)
+  layout <- Nav.bodyRowLayout st (Types.stFiles st !! i)
   let
     ed = (Types.fvEd (Types.stFiles st !! i)) {Modal.edKill = Types.stKill st, Modal.edRowLayout = layout}
   if T.null (Modal.edKill ed)

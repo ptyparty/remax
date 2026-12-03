@@ -528,7 +528,8 @@ verdictLineSpan ed =
         (row, row)
 
 collapseSelection :: Modal.EdState -> Modal.EdState
-collapseSelection ed = ed {Modal.edSelAnchor = Nothing, Modal.edExtend = False, Modal.edSelKind = Modal.CharSel}
+collapseSelection ed =
+  ed {Modal.edSelAnchor = Nothing, Modal.edExtend = False, Modal.edSelKind = Modal.CharSel, Modal.edWantCol = Nothing}
 
 selectRow :: Int -> Modal.EdState -> Modal.EdState
 selectRow row ed =
@@ -537,6 +538,7 @@ selectRow row ed =
     , Modal.edSelAnchor = Just (row, 0)
     , Modal.edSelKind = Modal.LineSel
     , Modal.edExtend = False
+    , Modal.edWantCol = Nothing
     }
 
 cursorDisplayRow :: [DiffModel.RowR] -> Int -> Int

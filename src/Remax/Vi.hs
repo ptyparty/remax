@@ -80,7 +80,16 @@ data Span
   = Exclusive (Int, Int)
   | Inclusive (Int, Int)
   | Linewise Int
+  | ScreenLinewise (Int, Int)
   | AlreadySpan Modal.SelKind (Int, Int) (Int, Int)
+
+data MotionResult = MotionResult
+  { mrSpan :: Span
+  , mrWantCol :: Maybe Modal.WantCol
+  }
+
+plainResult :: Span -> MotionResult
+plainResult s = MotionResult {mrSpan = s, mrWantCol = Nothing}
 
 data ViResult
   = ViPending ViKeys
@@ -235,20 +244,24 @@ normalKey keys ev ed =
       V.EvKey (V.KChar 'X') [] ->
         done (spanOp OpDelete (Exclusive (leftBy count ed)) ed)
       V.EvKey (V.KChar 'D') [] ->
-        done (spanOp OpDelete (Inclusive (endOfLine ed)) ed)
+        done (if onEmptyLine ed then Modal.collapse ed else spanOp OpDelete (Inclusive (lineTail ed)) ed)
       V.EvKey (V.KChar 'C') [] ->
-        done (spanOp OpChange (Inclusive (endOfLine ed)) ed)
+        done
+          ( if onEmptyLine ed
+              then Modal.enterInsert Modal.EntryChange id ed
+              else spanOp OpChange (Inclusive (lineTail ed)) ed
+          )
       V.EvKey (V.KChar 's') [] ->
         done (spanOp OpChange (Exclusive (rightBy count ed)) ed)
       V.EvKey (V.KChar 'S') [] ->
-        done (spanOp OpChange (Linewise (downBy (count - 1) ed)) ed)
+        done (spanOp OpChange (doubledSpan OpChange count ed) ed)
       V.EvKey (V.KChar 'Y') [] ->
-        done (spanOp OpYank (Linewise (downBy (count - 1) ed)) ed)
+        done (spanOp OpYank (doubledSpan OpYank count ed) ed)
       -- entering insert
       V.EvKey (V.KChar 'i') [] -> done (Modal.enterInsert Modal.EntryI id ed)
       V.EvKey (V.KChar 'a') [] -> done (Modal.enterInsert Modal.EntryAppend Z.moveRight ed)
-      V.EvKey (V.KChar 'I') [] -> done (Modal.enterInsert Modal.EntryBOL firstNonBlankZ ed)
-      V.EvKey (V.KChar 'A') [] -> done (Modal.enterInsert Modal.EntryEOL Z.gotoEOL ed)
+      V.EvKey (V.KChar 'I') [] -> done (Modal.enterInsert Modal.EntryBOL (Modal.insertStartPlace ed) ed)
+      V.EvKey (V.KChar 'A') [] -> done (Modal.enterInsert Modal.EntryEOL (Modal.insertEndPlace ed) ed)
       V.EvKey (V.KChar 'o') [] -> done (Modal.openLine 1 ed)
       V.EvKey (V.KChar 'O') [] -> done (Modal.openLine 0 ed)
       -- edits that need no motion
@@ -263,16 +276,12 @@ normalKey keys ev ed =
       V.EvKey (V.KChar '.') [] -> replayDot keys ed
       -- visual mode
       V.EvKey (V.KChar 'v') [] -> done (enterVisual Modal.CharSel ed)
-      V.EvKey (V.KChar 'V') [] -> done (enterVisual Modal.LineSel ed)
+      V.EvKey (V.KChar 'V') [] -> done (enterVisual (visualLineKind ed) ed)
       -- find, and its repeats
       V.EvKey (V.KChar 'f') [] -> ViPending keys {viWait = WaitFind FindTo}
       V.EvKey (V.KChar 'F') [] -> ViPending keys {viWait = WaitFind FindBack}
       V.EvKey (V.KChar 't') [] -> ViPending keys {viWait = WaitFind FindTill}
       V.EvKey (V.KChar 'T') [] -> ViPending keys {viWait = WaitFind FindTillBack}
-      _
-        | SoftWrap.WrappedRows _ _ <- Modal.edRowLayout ed
-        , Just dir <- rowStep ev ->
-            done (Modal.plainMove (Modal.rowsBy (dir * count) ed) ed)
       _ ->
         case motionFor keys count ev ed of
           Just s -> done (moveOver s ed)
@@ -312,10 +321,10 @@ operatorKey keys ev ed =
       -- the doubled operator: dd, cc, yy, >>, <<
       V.EvKey (V.KChar c) []
         | Just c == doubleChar op ->
-            done (spanOp op (Linewise (downBy (count - 1) ed)) ed)
+            done (spanOp op (doubledSpan op count ed) ed)
       _ ->
         case motionFor keys count ev ed of
-          Just s -> done (spanOp op (clampForOp op count ev ed s) ed)
+          Just m -> done (spanOp op (clampForOp op count ev ed (mrSpan m)) ed)
           Nothing -> cancel keys ed
 
 -- `dd`, `cc`, `yy`, `>>`, `<<`, `gugu`. Which key repeated means "this
@@ -368,24 +377,25 @@ gKey keys ev ed =
       case held of
         Just prior
           | prior == op ->
-              finish keys ed (spanOp op (Linewise (downBy (count - 1) ed)) ed)
+              finish keys ed (spanOp op (doubledSpan op count ed) ed)
         _ -> ViPending keys {viOp = Just op, viWait = WaitMotion}
-    motion s =
+    motion m =
       case held of
-        Nothing -> finish keys ed (moveOver s ed)
-        Just op -> finish keys ed (spanOp op s ed)
+        Nothing -> finish keys ed (moveOver m ed)
+        Just op -> finish keys ed (spanOp op (mrSpan m) ed)
+    screenMotion = fmap motion (prefixedMotion count ev ed)
   in
     case ev of
       V.EvKey (V.KChar 'u') [] -> startOp OpLower
       V.EvKey (V.KChar 'U') [] -> startOp OpUpper
       V.EvKey (V.KChar '~') [] -> startOp OpSwapCase
       V.EvKey (V.KChar 'g') [] ->
-        motion (Linewise (maybe 0 (subtract 1) (viCount keys) - row))
+        motion (plainResult (Linewise (maybe 0 (subtract 1) (viCount keys) - row)))
       V.EvKey (V.KChar 'e') [] ->
-        motion (Inclusive (wordEndBackFrom Modal.SmallWord count ed))
+        motion (plainResult (Inclusive (wordEndBackFrom Modal.SmallWord count ed)))
       V.EvKey (V.KChar 'E') [] ->
-        motion (Inclusive (wordEndBackFrom Modal.BigWord count ed))
-      _ -> cancel keys ed
+        motion (plainResult (Inclusive (wordEndBackFrom Modal.BigWord count ed)))
+      _ -> Maybe.fromMaybe (cancel keys ed) screenMotion
 
 -- f/F/t/T with their target, and the ; and , that repeat them.
 findKey :: ViKeys -> FindDir -> V.Event -> Modal.EdState -> ViResult
@@ -411,13 +421,13 @@ applyFindDir keys dir c ed =
             FindTillBack -> Exclusive to
         in
           case viOp keys of
-            Nothing -> finish keys ed (moveOver s ed)
+            Nothing -> finish keys ed (moveOver (plainResult s) ed)
             Just op -> finish keys ed (spanOp op s ed)
 
 replaceKey :: ViKeys -> V.Event -> Modal.EdState -> ViResult
 replaceKey keys ev ed =
   case ev of
-    V.EvKey (V.KChar c) [] -> finish keys ed (Modal.replaceSel c ed)
+    V.EvKey (V.KChar c) [] -> finish keys ed (Modal.replaceSel c ed) {Modal.edWantCol = Nothing}
     _ -> cancel keys ed
 
 -- Text objects --------------------------------------------------------------------
@@ -561,43 +571,165 @@ quoteObject kind q ed =
 -- so a stray bracket in a huge file cannot turn into a full scan.
 -- Motions -------------------------------------------------------------------------
 
-motionFor :: ViKeys -> Int -> V.Event -> Modal.EdState -> Maybe Span
+motionFor :: ViKeys -> Int -> V.Event -> Modal.EdState -> Maybe MotionResult
 motionFor keys count ev ed =
   let
     (row, _) = Modal.cursorRC ed
+    plain = Just . plainResult
+    bare = Modal.screenLineActive ed
   in
     case ev of
-      V.EvKey (V.KChar 'h') [] -> Just (Exclusive (leftBy count ed))
-      V.EvKey V.KLeft [] -> Just (Exclusive (leftBy count ed))
-      V.EvKey (V.KChar 'l') [] -> Just (Exclusive (rightBy count ed))
-      V.EvKey V.KRight [] -> Just (Exclusive (rightBy count ed))
+      V.EvKey (V.KChar 'h') [] -> plain (Exclusive (leftBy count ed))
+      V.EvKey V.KLeft [] -> plain (Exclusive (leftBy count ed))
+      V.EvKey (V.KChar 'l') [] -> plain (Exclusive (rightBy count ed))
+      V.EvKey V.KRight [] -> plain (Exclusive (rightBy count ed))
       V.EvKey (V.KChar ' ') [] -> Nothing
-      V.EvKey (V.KChar 'j') [] -> Just (Linewise (downBy count ed))
-      V.EvKey V.KDown [] -> Just (Linewise (downBy count ed))
-      V.EvKey (V.KChar 'k') [] -> Just (Linewise (downBy (negate count) ed))
-      V.EvKey V.KUp [] -> Just (Linewise (downBy (negate count) ed))
-      V.EvKey V.KEnter [] -> Just (Linewise (downBy count ed))
-      V.EvKey (V.KChar '0') [] -> Just (Exclusive (row, 0))
-      V.EvKey V.KHome [] -> Just (Exclusive (row, 0))
-      V.EvKey (V.KChar '^') [] -> Just (Exclusive (row, firstNonBlankCol ed row))
-      V.EvKey (V.KChar '$') [] ->
-        Just (Inclusive (endOfLineAt (downBy (count - 1) ed) ed))
-      V.EvKey V.KEnd [] -> Just (Inclusive (endOfLine ed))
-      V.EvKey (V.KChar 'w') [] -> Just (Exclusive (wordStartFrom Modal.SmallWord count ed))
-      V.EvKey (V.KChar 'W') [] -> Just (Exclusive (wordStartFrom Modal.BigWord count ed))
-      V.EvKey (V.KChar 'b') [] -> Just (Exclusive (wordBackFrom Modal.SmallWord count ed))
-      V.EvKey (V.KChar 'B') [] -> Just (Exclusive (wordBackFrom Modal.BigWord count ed))
-      V.EvKey (V.KChar 'e') [] -> Just (Inclusive (wordEndFrom Modal.SmallWord count ed))
-      V.EvKey (V.KChar 'E') [] -> Just (Inclusive (wordEndFrom Modal.BigWord count ed))
+      V.EvKey (V.KChar 'j') [] -> Just (verticalMotion bare count ed)
+      V.EvKey V.KDown [] -> Just (verticalMotion bare count ed)
+      V.EvKey (V.KChar 'k') [] -> Just (verticalMotion bare (negate count) ed)
+      V.EvKey V.KUp [] -> Just (verticalMotion bare (negate count) ed)
+      V.EvKey V.KEnter [] -> plain (Linewise (downBy count ed))
+      V.EvKey (V.KChar '0') [] -> plain (Exclusive (startPos bare ed))
+      V.EvKey V.KHome [] -> plain (Exclusive (startPos bare ed))
+      V.EvKey (V.KChar '^') [] -> plain (Exclusive (firstNonBlankPos bare ed))
+      V.EvKey (V.KChar '$') [] -> Just (endMotion bare count ed)
+      V.EvKey V.KEnd [] -> Just (endMotion bare count ed)
+      V.EvKey (V.KChar 'w') [] -> plain (Exclusive (wordStartFrom Modal.SmallWord count ed))
+      V.EvKey (V.KChar 'W') [] -> plain (Exclusive (wordStartFrom Modal.BigWord count ed))
+      V.EvKey (V.KChar 'b') [] -> plain (Exclusive (wordBackFrom Modal.SmallWord count ed))
+      V.EvKey (V.KChar 'B') [] -> plain (Exclusive (wordBackFrom Modal.BigWord count ed))
+      V.EvKey (V.KChar 'e') [] -> plain (Inclusive (wordEndFrom Modal.SmallWord count ed))
+      V.EvKey (V.KChar 'E') [] -> plain (Inclusive (wordEndFrom Modal.BigWord count ed))
       V.EvKey (V.KChar 'G') [] ->
-        Just (Linewise (maybe (lastRowOf ed) (subtract 1) (viCount keys) - row))
-      V.EvKey (V.KChar '%') [] -> fmap Inclusive (Modal.matchingBracket ed)
+        plain (Linewise (maybe (lastRowOf ed) (subtract 1) (viCount keys) - row))
+      V.EvKey (V.KChar '%') [] -> fmap (plainResult . Inclusive) (Modal.matchingBracket ed)
       V.EvKey (V.KChar ';') [] -> repeatFind keys count ed id
       V.EvKey (V.KChar ',') [] -> repeatFind keys count ed flipDir
       _ -> Nothing
 
+prefixedMotion :: Int -> V.Event -> Modal.EdState -> Maybe MotionResult
+prefixedMotion count ev ed =
+  let
+    plain = Just . plainResult
+    prefixed = alternateWrapOpts ed
+  in
+    case ev of
+      V.EvKey (V.KChar 'j') [] -> Just (prefixedVertical prefixed count ed)
+      V.EvKey V.KDown [] -> Just (prefixedVertical prefixed count ed)
+      V.EvKey (V.KChar 'k') [] -> Just (prefixedVertical prefixed (negate count) ed)
+      V.EvKey V.KUp [] -> Just (prefixedVertical prefixed (negate count) ed)
+      V.EvKey (V.KChar '0') [] -> plain (Exclusive (startPos prefixed ed))
+      V.EvKey V.KHome [] -> plain (Exclusive (startPos prefixed ed))
+      V.EvKey (V.KChar '^') [] -> plain (Exclusive (firstNonBlankPos prefixed ed))
+      V.EvKey (V.KChar '$') [] -> Just (endMotion prefixed count ed)
+      V.EvKey V.KEnd [] -> Just (endMotion prefixed count ed)
+      V.EvKey (V.KChar 'm') [] ->
+        fmap (\opts -> plainResult (Exclusive (zipperPos (Modal.screenLineMid (boundFor ed) opts) ed))) (Modal.wrapOptsOf ed)
+      _ -> Nothing
+
+alternateWrapOpts :: Modal.EdState -> Maybe SoftWrap.WrapOpts
+alternateWrapOpts ed =
+  case Modal.screenLineActive ed of
+    Just _ -> Nothing
+    Nothing -> Modal.wrapOptsOf ed
+
+boundFor :: Modal.EdState -> Modal.CursorBound
+boundFor ed = if Modal.edExtend ed then Modal.BoundOpen else Modal.BoundViNormal
+
+zipperPos :: (Z.TextZipper T.Text -> Z.TextZipper T.Text) -> Modal.EdState -> (Int, Int)
+zipperPos f ed = Z.cursorPosition (f (Modal.edZipper ed))
+
+screenStep :: SoftWrap.WrapOpts -> Int -> Modal.EdState -> (Z.TextZipper T.Text, Modal.WantCol)
+screenStep opts n ed =
+  let
+    (z, want, _) = Modal.screenLineStep (boundFor ed) opts n (Modal.edWantCol ed) (Modal.edZipper ed)
+  in
+    (z, want)
+
+verticalMotion :: Maybe SoftWrap.WrapOpts -> Int -> Modal.EdState -> MotionResult
+verticalMotion mOpts n ed =
+  case mOpts of
+    Just opts ->
+      let
+        (z, want) = screenStep opts n ed
+      in
+        MotionResult {mrSpan = ScreenLinewise (Z.cursorPosition z), mrWantCol = Just want}
+    Nothing -> plainResult (Linewise (downBy n ed))
+
+prefixedVertical :: Maybe SoftWrap.WrapOpts -> Int -> Modal.EdState -> MotionResult
+prefixedVertical mOpts n ed =
+  case mOpts of
+    Just opts ->
+      let
+        (z, want) = screenStep opts n ed
+      in
+        MotionResult {mrSpan = Exclusive (Z.cursorPosition z), mrWantCol = Just want}
+    Nothing -> plainResult (Linewise (downBy n ed))
+
+startPos :: Maybe SoftWrap.WrapOpts -> Modal.EdState -> (Int, Int)
+startPos mOpts ed =
+  case mOpts of
+    Just opts -> zipperPos (Modal.screenLineStart opts) ed
+    Nothing -> (fst (Modal.cursorRC ed), 0)
+
+firstNonBlankPos :: Maybe SoftWrap.WrapOpts -> Modal.EdState -> (Int, Int)
+firstNonBlankPos mOpts ed =
+  case mOpts of
+    Just opts -> zipperPos (Modal.screenLineFirstNonBlank opts) ed
+    Nothing ->
+      let
+        row = fst (Modal.cursorRC ed)
+      in
+        (row, firstNonBlankCol ed row)
+
+endMotion :: Maybe SoftWrap.WrapOpts -> Int -> Modal.EdState -> MotionResult
+endMotion mOpts n ed =
+  let
+    target =
+      case mOpts of
+        Just opts ->
+          let
+            lower =
+              if n > 1
+                then fst (screenStep opts (n - 1) ed)
+                else Modal.edZipper ed
+          in
+            Z.cursorPosition (Modal.screenLineLastCol Modal.BoundViNormal opts lower)
+        Nothing -> endOfLineAt (downBy (n - 1) ed) ed
+  in
+    MotionResult {mrSpan = Inclusive target, mrWantCol = Just Modal.WantEnd}
+
+onEmptyLine :: Modal.EdState -> Bool
+onEmptyLine = T.null . currentLineText
+
+lineTail :: Modal.EdState -> (Int, Int)
+lineTail ed =
+  case Modal.screenLineActive ed of
+    Just opts ->
+      let
+        (start, end) = Modal.screenLineBounds opts (Modal.edZipper ed)
+      in
+        (fst (Modal.cursorRC ed), max start (end - 1))
+    Nothing -> endOfLine ed
+
+doubledSpan :: ViOp -> Int -> Modal.EdState -> Span
+doubledSpan op count ed =
+  case (op, Modal.screenLineActive ed) of
+    (OpIndent, _) -> Linewise (downBy (count - 1) ed)
+    (OpUnindent, _) -> Linewise (downBy (count - 1) ed)
+    (_, Just opts)
+      | count > 1 -> ScreenLinewise (Z.cursorPosition (fst (screenStep opts (count - 1) ed)))
+      | otherwise -> ScreenLinewise (Modal.cursorRC ed)
+    (_, Nothing) -> Linewise (downBy (count - 1) ed)
+
+visualLineKind :: Modal.EdState -> Modal.SelKind
+visualLineKind ed =
+  case Modal.screenLineActive ed of
+    Just _ -> Modal.ScreenLineSel
+    Nothing -> Modal.LineSel
+
 repeatFind ::
-  ViKeys -> Int -> Modal.EdState -> (FindDir -> FindDir) -> Maybe Span
+  ViKeys -> Int -> Modal.EdState -> (FindDir -> FindDir) -> Maybe MotionResult
 repeatFind keys count ed rewrite =
   case viFind keys of
     Nothing -> Nothing
@@ -609,10 +741,10 @@ repeatFind keys count ed rewrite =
           Nothing -> Nothing
           Just to ->
             case dir of
-              FindTo -> Just (Inclusive to)
-              FindTill -> Just (Inclusive to)
-              FindBack -> Just (Exclusive to)
-              FindTillBack -> Just (Exclusive to)
+              FindTo -> Just (plainResult (Inclusive to))
+              FindTill -> Just (plainResult (Inclusive to))
+              FindBack -> Just (plainResult (Exclusive to))
+              FindTillBack -> Just (plainResult (Exclusive to))
 
 flipDir :: FindDir -> FindDir
 flipDir dir =
@@ -625,7 +757,7 @@ flipDir dir =
 -- Positions -----------------------------------------------------------------------
 
 currentLineText :: Modal.EdState -> T.Text
-currentLineText ed = Modal.lineAt (Modal.bufferLines ed) (fst (Modal.cursorRC ed))
+currentLineText ed = Z.currentLine (Modal.edZipper ed)
 
 -- Every column holding this character, left to right.
 charCols :: Char -> T.Text -> [Int]
@@ -636,7 +768,7 @@ charCols c line =
     Maybe.mapMaybe keep (zip [0 ..] (T.unpack line))
 
 lastRowOf :: Modal.EdState -> Int
-lastRowOf ed = max 0 (length (Modal.bufferLines ed) - 1)
+lastRowOf ed = max 0 (Modal.bufferLineCount ed - 1)
 
 leftBy :: Int -> Modal.EdState -> (Int, Int)
 leftBy n ed =
@@ -677,14 +809,6 @@ endOfLineAt delta ed =
 firstNonBlankCol :: Modal.EdState -> Int -> Int
 firstNonBlankCol ed row =
   T.length (T.takeWhile Char.isSpace (Modal.lineAt (Modal.bufferLines ed) row))
-
-firstNonBlankZ :: Z.TextZipper T.Text -> Z.TextZipper T.Text
-firstNonBlankZ z =
-  let
-    (row, _) = Z.cursorPosition z
-    col = T.length (T.takeWhile Char.isSpace (Z.currentLine z))
-  in
-    Z.moveCursor (row, col) z
 
 -- Walking the buffer one cell at a time, so word motions cross lines the
 -- way vi's do.
@@ -813,8 +937,17 @@ findTarget dir n c ed =
     ls = Modal.bufferLines ed
     (row, col) = Modal.cursorRC ed
     line = Modal.lineAt ls row
-    forwards = filter (> col) (charCols c line)
-    backwards = reverse (filter (< col) (charCols c line))
+    inScreenLine i =
+      case Modal.screenLineActive ed of
+        Just opts ->
+          let
+            (start, end) = Modal.screenLineBounds opts (Modal.edZipper ed)
+          in
+            i >= start && i < end
+        Nothing -> True
+    cols = filter inScreenLine (charCols c line)
+    forwards = filter (> col) cols
+    backwards = reverse (filter (< col) cols)
     nth xs = case drop (n - 1) xs of
       (x : _) -> Just x
       [] -> Nothing
@@ -831,19 +964,25 @@ findTarget dir n c ed =
 
 -- A bare motion: move, growing the selection when visual mode is on and
 -- collapsing it when it is not.
-moveOver :: Span -> Modal.EdState -> Modal.EdState
-moveOver s ed =
+moveOver :: MotionResult -> Modal.EdState -> Modal.EdState
+moveOver m ed =
   let
-    to = case s of
-      Exclusive p -> p
-      Inclusive p -> p
-      Linewise delta -> (fst (Modal.cursorRC ed) + delta, snd (Modal.cursorRC ed))
-      AlreadySpan _ _ hi -> hi
-    place = Z.moveCursor to
+    zipper = Modal.edZipper ed
+    base = if Modal.edExtend ed then ed else Modal.collapse ed
+    placed z want = base {Modal.edZipper = z, Modal.edWantCol = want}
+    toPos p = placed (Z.moveCursor p zipper) (mrWantCol m)
   in
-    if Modal.edExtend ed
-      then ed {Modal.edZipper = place (Modal.edZipper ed)}
-      else (Modal.collapse ed) {Modal.edZipper = place (Modal.edZipper ed)}
+    case mrSpan m of
+      Exclusive p -> toPos p
+      Inclusive p -> toPos p
+      ScreenLinewise p -> toPos p
+      AlreadySpan _ _ hi -> toPos hi
+      Linewise delta ->
+        let
+          (z, want) =
+            Modal.bufferLineStep (boundFor ed) (Modal.wrapOptsOf ed) delta (Modal.edWantCol ed) zipper
+        in
+          placed z (Just want)
 
 -- Turn the span into exactly the selection Modal's verbs consume, then
 -- run the verb. This is the whole trick: vi's grammar, helix's verbs.
@@ -851,7 +990,7 @@ spanOp :: ViOp -> Span -> Modal.EdState -> Modal.EdState
 spanOp op s ed =
   case selectionFor s ed of
     Nothing -> Modal.collapse ed
-    Just selected -> applyToSelection op selected
+    Just selected -> (applyToSelection op selected) {Modal.edWantCol = Nothing}
 
 -- Where the cursor is now is one end of the span; the motion's target is
 -- the other. Exclusive motions give back the cell they landed on.
@@ -879,6 +1018,18 @@ selectionFor s ed =
           , Modal.edSelKind = Modal.LineSel
           , Modal.edExtend = False
           }
+    segmentStart pos =
+      case Modal.screenLineActive ed of
+        Just opts -> Z.cursorPosition (Modal.screenLineStart opts (Z.moveCursor pos (Modal.edZipper ed)))
+        Nothing -> pos
+    screenLineSpan lo hi =
+      Just
+        ed
+          { Modal.edZipper = Z.moveCursor (segmentStart hi) (Modal.edZipper ed)
+          , Modal.edSelAnchor = Just (segmentStart lo)
+          , Modal.edSelKind = Modal.ScreenLineSel
+          , Modal.edExtend = False
+          }
     -- an exclusive motion covers [lo, hi): the cell it landed on is not
     -- part of the span, so the inclusive selection stops one short
     shrink p =
@@ -893,9 +1044,11 @@ selectionFor s ed =
           other = max 0 (min (lastRowOf ed) (row + delta))
         in
           lineSpan (min row other) (max row other)
+      ScreenLinewise to -> screenLineSpan (min from to) (max from to)
       Inclusive to -> charSpan (min from to) (max from to)
       AlreadySpan Modal.CharSel lo hi -> charSpan lo hi
       AlreadySpan Modal.LineSel lo hi -> lineSpan (fst lo) (fst hi)
+      AlreadySpan Modal.ScreenLineSel lo hi -> screenLineSpan lo hi
       Exclusive to ->
         let
           lo = min from to
@@ -918,7 +1071,14 @@ applyToSelection op ed =
     OpYank ->
       let
         anchor = maybe (Modal.cursorRC ed) id (Modal.edSelAnchor ed)
-        home = min anchor (Modal.cursorRC ed)
+        wholeHome = min anchor (Modal.cursorRC ed)
+        home =
+          case (Modal.screenLineSelection ed, Modal.wrapOptsOf ed) of
+            (Just (lo, hi), Just opts) ->
+              case Modal.screenLineRegion opts ed lo hi of
+                Modal.ScreenLinePartial start _ -> start
+                Modal.ScreenLineFull _ _ -> wholeHome
+            _ -> wholeHome
         yanked = Modal.yankSel ed
       in
         (Modal.collapse yanked) {Modal.edZipper = Z.moveCursor home (Modal.edZipper yanked)}

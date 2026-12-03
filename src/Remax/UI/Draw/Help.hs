@@ -101,6 +101,8 @@ pendingMenu label =
             , ("h", "line start")
             , ("l", "line end")
             , ("s", "first non-blank")
+            , ("j", "screen line down")
+            , ("k", "screen line up")
             , ("a", "alternate file")
             , ("n", "next file")
             , ("p", "previous file")

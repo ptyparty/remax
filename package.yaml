@@ -169,6 +169,7 @@ tests:
       - Remax.Vi
       - Remax.Emacs
       - SoftWrapTest
+      - ScreenLinesTest
     dependencies:
       - array
       - base >= 4.17 && < 5

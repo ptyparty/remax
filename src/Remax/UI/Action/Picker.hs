@@ -914,6 +914,7 @@ openGrepHit path line query = do
                 { Modal.edZipper = Z.moveCursor (row, col + width - 1) (Modal.edZipper ed)
                 , Modal.edSelAnchor = Just (row, col)
                 , Modal.edSelKind = Modal.CharSel
+                , Modal.edWantCol = Nothing
                 }
           Nav.setEd (Types.stCurF st) placed
           State.modify (\s -> s {Types.stLastSearch = query})

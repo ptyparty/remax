@@ -32,6 +32,7 @@ import Remax.UI.Core.View qualified as View
 import Remax.UI.Core.Widgets qualified as Widgets
 import Remax.UI.Core.WordDiff qualified as WordDiff
 import Remax.UI.Draw.Notes qualified as DrawNotes
+import Remax.Zipper qualified as Z
 
 idleBody :: Types.St -> BrickTypes.Widget Types.Name
 idleBody st =
@@ -232,19 +233,22 @@ rowImages paneWidth st fv pens numW hOff inline item =
     isCurRun = DiffModel.rRunIx r == Just curH
     isCursor = DiffModel.rNewRow r == Just (fst (Modal.cursorRC ed))
     inSel = rowSelected (Modal.selectionRows ed) r (riPoint item)
+    inLineSel = rowSelected (Modal.lineSelectionRows ed) r (riPoint item)
     verdict = Maybe.listToMaybe (Maybe.mapMaybe (`Map.lookup` Types.stVerdicts st) (Verdict.rowFeedbackKeys r))
     settling = Maybe.listToMaybe (Maybe.mapMaybe (`Map.lookup` Types.stSettling st) (Verdict.rowFeedbackKeys r))
     wash = rowWash st fv r verdict settling
+    wrapped = fmap (\opts -> (opts, SoftWrap.lineLayout opts (DiffModel.rText r))) (View.bodyWrapOpts st paneWidth fv)
+    rowPensFor selected =
+      if selected
+        then Ink.penUnder Attrs.selAttr pens
+        else maybe pens (`Ink.penUnder` pens) wash
     paint =
       RowPaint
         { rpPens = pens
         , -- a selected line reads every attribute it draws against a map
           -- whose default is the selection, so tokens that set only a
           -- foreground pick the highlight up behind them
-          rpRowPens =
-            if inSel
-              then Ink.penUnder Attrs.selAttr pens
-              else maybe pens (`Ink.penUnder` pens) wash
+          rpRowPens = rowPensFor (if Maybe.isJust wrapped then inLineSel else inSel)
         , -- the first gutter column doubles as the border between tray
           -- and body: drawn on every row, in the highlight color across
           -- the current hunk's rows and in its importance color across
@@ -267,11 +271,11 @@ rowImages paneWidth st fv pens numW hOff inline item =
     -- reviewed lines keep their full syntax colors; the gutter dot
     -- and the tray checkmark already say "answered for", and dimming
     -- whole regions made the buffer feel murky
-    wrapped = fmap (\opts -> (opts, SoftWrap.lineLayout opts (DiffModel.rText r))) (View.bodyWrapOpts st paneWidth fv)
-    fitted img =
-      if inSel || Maybe.isJust wash
-        then Ink.fitRow (Ink.penPlain (rpRowPens paint)) paneWidth img
+    fitWith selected img =
+      if selected || Maybe.isJust wash
+        then Ink.fitRow (Ink.penPlain (rowPensFor selected)) paneWidth img
         else img
+    fitted = fitWith inSel
     lineImgs =
       case wrapped of
         Nothing ->
@@ -287,7 +291,15 @@ rowImages paneWidth st fv pens numW hOff inline item =
               )
           ]
         Just (opts, layout) ->
-          map fitted (wrappedLineImgs paneWidth paint opts layout (Modal.charSelection ed) (riEmph item) r)
+          let
+            segSelected wseg = inLineSel || screenSegSelected ed opts layout r (riPoint item) wseg
+            look wseg =
+              SegLook
+                { slPaint = paint {rpRowPens = rowPensFor (segSelected wseg)}
+                , slFit = fitWith (segSelected wseg)
+                }
+          in
+            wrappedLineImgs paneWidth look opts layout (Modal.charSelection ed) (riEmph item) r
     lineRows = lineImgs ++ map (threadInk paneWidth paint selectedPost) (riThreads item)
     above = map (guideInk paneWidth paint) (riGuide item)
   in
@@ -332,23 +344,32 @@ lineFocus numW hOff ed wrapped =
         in
           BlockFocus {bfRow = subRow, bfCol = numW + 5 + subCol, bfFirst = subRow, bfLast = subRow}
 
+data SegLook = SegLook
+  { slPaint :: RowPaint
+  , slFit :: V.Image -> V.Image
+  }
+
 wrappedLineImgs ::
   Int ->
-  RowPaint ->
+  (SoftWrap.WrapSeg -> SegLook) ->
   SoftWrap.WrapOpts ->
   SoftWrap.LineLayout ->
   Maybe ((Int, Int), (Int, Int)) ->
   [(Int, Int)] ->
   DiffModel.RowR ->
   [V.Image]
-wrappedLineImgs paneWidth paint opts layout charSel emph r =
+wrappedLineImgs paneWidth look opts layout charSel emph r =
   let
     paintSeg (wseg, toks) =
-      Ink.spanInk
-        paneWidth
-        ( gutterPieces paint r wseg
-            ++ [wrappedContentInk paint opts charSel emph r wseg toks]
-        )
+      let
+        SegLook {slPaint = paint, slFit = fit} = look wseg
+      in
+        fit $
+          Ink.spanInk
+            paneWidth
+            ( gutterPieces paint r wseg
+                ++ [wrappedContentInk paint opts charSel emph r wseg toks]
+            )
   in
     map paintSeg (Ink.sliceSegs (SoftWrap.wrapSegments layout) (wrappedTokens r))
 
@@ -446,6 +467,42 @@ verdictWash r verdict settling =
       Just Store.Flagged -> Just Attrs.flaggedWashAttr
       Just Store.Questioned -> Just Attrs.questionedWashAttr
       Just Store.Reviewed -> fmap Attrs.settleAttr settling
+
+screenSegSelected ::
+  Modal.EdState ->
+  SoftWrap.WrapOpts ->
+  SoftWrap.LineLayout ->
+  DiffModel.RowR ->
+  Int ->
+  SoftWrap.WrapSeg ->
+  Bool
+screenSegSelected ed opts layout r point wseg =
+  case Modal.screenLineSelection ed of
+    Nothing -> False
+    Just ((lr, lc), (hr, hc)) ->
+      let
+        subRowIn rowLayout col = SoftWrap.wsScreenRow (SoftWrap.screenLineOf rowLayout col)
+        sub = SoftWrap.wsScreenRow wseg
+        loSubRow = subRowIn (SoftWrap.lineLayout opts (rowTextAt ed lr)) lc
+      in
+        case DiffModel.rNewRow r of
+          Just nr ->
+            nr >= lr
+              && nr <= hr
+              && (nr > lr || sub >= subRowIn layout lc)
+              && (nr < hr || sub <= subRowIn layout hc)
+          Nothing -> (point > lr && point <= hr) || (point == lr && loSubRow == 0)
+
+rowTextAt :: Modal.EdState -> Int -> T.Text
+rowTextAt ed row =
+  let
+    z = Modal.edZipper ed
+    here = fst (Modal.cursorRC ed)
+  in
+    case compare row here of
+      EQ -> Z.currentLine z
+      LT -> Maybe.fromMaybe T.empty (Types.safeIdx (Z.linesAbove z) (here - row - 1))
+      GT -> Maybe.fromMaybe T.empty (Types.safeIdx (Z.linesBelow z) (row - here - 1))
 
 rowSelected :: Maybe (Int, Int) -> DiffModel.RowR -> Int -> Bool
 rowSelected lineSel r point =

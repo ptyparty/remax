@@ -30,6 +30,7 @@ import Remax.UI.Core.Threads qualified as Threads
 import Remax.UI.Core.Types qualified as Types
 import Remax.UI.Core.View qualified as View
 import Remax.UI.Core.Widgets qualified as Widgets
+import Remax.Zipper qualified as Z
 
 notePopupLayer :: Types.St -> Types.NotePopup -> BrickTypes.Widget Types.Name
 notePopupLayer st np =
@@ -338,10 +339,11 @@ noteBodyWidget ed rows =
     ctx <- BrickTypes.getContext
     let
       (cr, cc) = Modal.cursorRC ed
-      (cursorIx, cursorRow) = SoftWrap.cursorSoftRow cr cc rows
+      (cursorIx, _) = SoftWrap.cursorSoftRow cr cc rows
       height = max 1 (BrickTypes.availHeight ctx)
+      availW = max 1 (BrickTypes.availWidth ctx)
       top = max 0 (cursorIx - height + 1)
-      cursorAt = Brick.Location (cc - SoftWrap.srStart cursorRow, cursorIx - top)
+      cursorAt = Brick.Location (rowCursorColumn availW ed cc, cursorIx - top)
     BrickTypes.render $
       Brick.showCursor Types.TheCursor cursorAt $
         Brick.vBox (map (paintSoftRow ed) (take height (drop top rows)))
@@ -350,16 +352,46 @@ paintSoftRow :: Modal.EdState -> SoftWrap.SoftRow -> BrickTypes.Widget Types.Nam
 paintSoftRow ed row =
   let
     text = SoftWrap.srText row
-    plain = Brick.txt (Widgets.padT text)
-    inLineSel = case Modal.selectionRows ed of
-      Just (a, b) -> SoftWrap.srLine row >= a && SoftWrap.srLine row <= b
-      Nothing -> False
+    lead = T.replicate (SoftWrap.srLeadCols row) " "
+    vcol0 = SoftWrap.srStartVcol row
+    expanded = lead <> fst (SoftWrap.expandTabsAt 4 vcol0 text)
+    plain = Brick.txt (Widgets.padT expanded)
+    inLineSel = rowLineSelected ed row
   in
     if inLineSel
       then Brick.withDefAttr Attrs.selAttr plain
       else case spanFor (Modal.charSelection ed) row of
         Nothing -> plain
-        Just (start, mEnd) -> selectedLine text start mEnd
+        Just (start, mEnd) -> selectedLine lead vcol0 text start mEnd
+
+rowLineSelected :: Modal.EdState -> SoftWrap.SoftRow -> Bool
+rowLineSelected ed row =
+  let
+    line = SoftWrap.srLine row
+    inRows = case Modal.lineSelectionRows ed of
+      Just (a, b) -> line >= a && line <= b
+      Nothing -> False
+    inScreenLines = case Modal.screenLineSelection ed of
+      Just ((lr, lc), (hr, hc)) ->
+        let
+          end = SoftWrap.srStart row + T.length (SoftWrap.srText row)
+          continues = case SoftWrap.srEnd row of
+            SoftWrap.LineContinues -> True
+            SoftWrap.LineEnds -> False
+          beforeFirst = line == lr && lc >= end && continues
+          afterLast = line == hr && SoftWrap.srStart row > hc
+        in
+          line >= lr && line <= hr && not beforeFirst && not afterLast
+      Nothing -> False
+  in
+    inRows || inScreenLines
+
+rowCursorColumn :: Int -> Modal.EdState -> Int -> Int
+rowCursorColumn width ed cc =
+  let
+    layout = SoftWrap.lineLayout (SoftWrap.defaultWrapOpts width) (Z.currentLine (Modal.edZipper ed))
+  in
+    snd (SoftWrap.cursorScreenPos layout cc)
 
 spanFor :: Maybe ((Int, Int), (Int, Int)) -> SoftWrap.SoftRow -> Maybe (Int, Maybe Int)
 spanFor charSel row = do
@@ -375,16 +407,19 @@ spanFor charSel row = do
     then Nothing
     else Just (max 0 start, end)
 
-selectedLine :: T.Text -> Int -> Maybe Int -> BrickTypes.Widget Types.Name
-selectedLine l start mEnd =
+selectedLine :: T.Text -> Int -> T.Text -> Int -> Maybe Int -> BrickTypes.Widget Types.Name
+selectedLine lead vcol0 l start mEnd =
   let
-    (pre, rest) = T.splitAt start l
-    (mid, post) = case mEnd of
+    (pre0, rest) = T.splitAt start l
+    (mid0, post0) = case mEnd of
       Nothing -> (rest, T.empty)
       Just e -> T.splitAt (e + 1 - start) rest
+    (pre, vcol1) = SoftWrap.expandTabsAt 4 vcol0 pre0
+    (mid, vcol2) = SoftWrap.expandTabsAt 4 vcol1 mid0
+    (post, _) = SoftWrap.expandTabsAt 4 vcol2 post0
     midW = if T.null mid then Brick.txt " " else Brick.txt mid
   in
-    Brick.txt pre <+> Brick.withDefAttr Attrs.selAttr midW <+> Brick.txt post
+    Brick.txt (lead <> pre) <+> Brick.withDefAttr Attrs.selAttr midW <+> Brick.txt post
 
 data InlineBox = InlineBox
   { ibRows :: [V.Image]
@@ -399,7 +434,7 @@ inlineBox st np pens boxWidth =
     inner = View.boxInnerWidth boxWidth
     rows = SoftWrap.softRows inner (Modal.bufferLines ed)
     (cr, cc) = Modal.cursorRC ed
-    (cursorIx, cursorRow) = SoftWrap.cursorSoftRow cr cc rows
+    (cursorIx, _) = SoftWrap.cursorSoftRow cr cc rows
     height = max 1 (min 10 (length rows))
     top = max 0 (cursorIx - height + 1)
     frame = Ink.penFor pens Attrs.hintAttr
@@ -429,31 +464,42 @@ inlineBox st np pens boxWidth =
     InlineBox
       { ibRows = topRow : map editorRow (take height (drop top rows)) ++ [bottomRow]
       , ibCursorRow = 1 + cursorIx - top
-      , ibCursorCol = 2 + cc - SoftWrap.srStart cursorRow
+      , ibCursorCol = 2 + rowCursorColumn inner ed cc
       }
 
 softRowInk :: Ink.PenSet -> Modal.EdState -> Int -> SoftWrap.SoftRow -> V.Image
 softRowInk pens ed width row =
   let
-    text = T.justifyLeft width ' ' (SoftWrap.srText row)
+    raw = SoftWrap.srText row
+    vcol0 = SoftWrap.srStartVcol row
+    lead = T.replicate (SoftWrap.srLeadCols row) " "
     plain = Ink.penPlain pens
     selected = Ink.penFor pens Attrs.selAttr
-    inLineSel = case Modal.selectionRows ed of
-      Just (a, b) -> SoftWrap.srLine row >= a && SoftWrap.srLine row <= b
-      Nothing -> False
+    inLineSel = rowLineSelected ed row
+    expanded = lead <> fst (SoftWrap.expandTabsAt 4 vcol0 raw)
   in
     if inLineSel
-      then Ink.inkT width selected text
+      then Ink.fitRow selected width (Ink.inkT width selected expanded)
       else case spanFor (Modal.charSelection ed) row of
-        Nothing -> Ink.inkT width plain text
+        Nothing -> Ink.fitRow plain width (Ink.inkT width plain expanded)
         Just (start, mEnd) ->
           let
-            (pre, rest) = T.splitAt start text
-            (mid, post) = case mEnd of
+            (pre0, rest) = T.splitAt start raw
+            (mid0, post0) = case mEnd of
               Nothing -> (rest, T.empty)
               Just e -> T.splitAt (e + 1 - start) rest
+            (pre, vcol1) = SoftWrap.expandTabsAt 4 vcol0 pre0
+            (mid, vcol2) = SoftWrap.expandTabsAt 4 vcol1 mid0
+            (post, _) = SoftWrap.expandTabsAt 4 vcol2 post0
+            drawn =
+              Ink.spanInk
+                width
+                [ \left -> Ink.inkT left plain (lead <> pre)
+                , \left -> Ink.inkT left selected (if T.null mid then " " else mid)
+                , \left -> Ink.inkT left plain post
+                ]
           in
-            Ink.spanInk width [\left -> Ink.inkT left plain pre, \left -> Ink.inkT left selected (if T.null mid then " " else mid), \left -> Ink.inkT left plain post]
+            Ink.fitRow plain width drawn
 
 inlineTitle :: Types.NotePopup -> T.Text
 inlineTitle np =

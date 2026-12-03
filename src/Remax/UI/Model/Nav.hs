@@ -36,6 +36,7 @@ module Remax.UI.Model.Nav
   , selectCurrentHunk
   , HunkSelection (..)
   , trySelectCurrentHunk
+  , bodyRowLayout
   ) where
 
 import Brick qualified as Brick
@@ -54,6 +55,7 @@ import Remax.Clipboard qualified as Clipboard
 import Remax.Config qualified as Config
 import Remax.DiffModel qualified as DiffModel
 import Remax.Modal qualified as Modal
+import Remax.SoftWrap qualified as SoftWrap
 import Remax.Store qualified as Store
 import Remax.UI.Core.Anchor qualified as Anchor
 import Remax.UI.Core.Threads qualified as Threads
@@ -560,11 +562,13 @@ placeAt ed found row =
         { Modal.edZipper = Z.moveCursor (row, col + max 1 len - 1) (Modal.edZipper ed)
         , Modal.edSelAnchor = Just (row, col)
         , Modal.edSelKind = Modal.CharSel
+        , Modal.edWantCol = Nothing
         }
     Nothing ->
       ed
         { Modal.edZipper = Z.moveCursor (row, 0) (Modal.edZipper ed)
         , Modal.edSelAnchor = Nothing
+        , Modal.edWantCol = Nothing
         }
 
 -- :N — park the cursor on line N of the current file, 1-based.
@@ -584,7 +588,7 @@ gotoLine n = do
       setEd (Types.stCurF st) $
         if Config.cfgKeys (Types.stConfig st) == Config.KeysEmacs
           -- emacs: point moves, the mark stays, so the region grows
-          then ed {Modal.edZipper = move (Modal.edZipper ed), Modal.edInsertEntry = Nothing}
+          then ed {Modal.edZipper = move (Modal.edZipper ed), Modal.edInsertEntry = Nothing, Modal.edWantCol = Nothing}
           else Modal.plainMove move ed
 
 followable :: Types.St -> Bool
@@ -671,6 +675,28 @@ trySelectCurrentHunk = do
               { Modal.edZipper = Z.moveCursor (lastRow, 0) (Modal.edZipper ed)
               , Modal.edSelAnchor = Just (first, 0)
               , Modal.edSelKind = Modal.LineSel
+              , Modal.edWantCol = Nothing
               }
         setEd (Types.stCurF st) selected
         pure HunkSelected
+
+bodyRowLayout :: Types.St -> Types.FileView -> Brick.EventM Types.Name Types.St SoftWrap.RowLayout
+bodyRowLayout st fv =
+  if Types.stSoftWrap st
+    then do
+      mvp <- Brick.lookupViewport Types.BodyVP
+      columns <- View.terminalColumns
+      let
+        trayWidth =
+          if Types.stTray st && not (null (Types.stFiles st))
+            then TrayModel.trayWidth
+            else 0
+        paneWidth = case mvp of
+          Just vp | fst (Brick._vpSize vp) > 0 -> fst (Brick._vpSize vp)
+          _ -> max 1 (columns - trayWidth)
+        screenLines =
+          if Types.effectiveScreenLines st
+            then SoftWrap.ScreenLineOn
+            else SoftWrap.ScreenLineOff
+      pure (SoftWrap.WrappedRows (SoftWrap.defaultWrapOpts (View.bodyContentWidth paneWidth fv)) screenLines)
+    else pure SoftWrap.LineRows

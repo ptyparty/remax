@@ -143,6 +143,7 @@ editingGroups mode =
           , ("f F t T ; ,", "find / till a character, repeat")
           , ("0 ^ $", "line start / first non-blank / end")
           , ("gg G %", "file start / end / matching bracket")
+          , ("gj gk g0 g^ g$ gm", "screen-line motions")
           , (":42", "go to line 42")
           , (") (", "next / previous file")
           ]
@@ -220,6 +221,7 @@ helixEditingGroups =
       , ("w b e", "words; the crossed span is selected")
       , ("f F t T", "find / till a character")
       , ("gh gl gs", "line start / end / first non-blank")
+      , ("gj gk", "screen line down / up")
       , ("gg ge", "file start / file end")
       , (":42", "go to line 42")
       , (") (", "next / previous file")

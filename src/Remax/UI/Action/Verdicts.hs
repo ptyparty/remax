@@ -221,6 +221,7 @@ revertedBuffer fv targetIxs =
       , Modal.edUndo = take 100 (Modal.edZipper ed : Modal.edUndo ed)
       , Modal.edRedo = []
       , Modal.edTouched = True
+      , Modal.edWantCol = Nothing
       , Modal.edSelAnchor = Nothing
       , Modal.edMode = Modal.Normal
       }

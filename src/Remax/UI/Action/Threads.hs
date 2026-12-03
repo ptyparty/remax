@@ -63,6 +63,7 @@ import Remax.GitHub qualified as GitHub
 import Remax.Modal qualified as Modal
 import Remax.NoteArchive qualified as NoteArchive
 import Remax.PullPoll qualified as PullPoll
+import Remax.SoftWrap qualified as SoftWrap
 import Remax.Store qualified as Store
 import Remax.UI.Core.Anchor qualified as Anchor
 import Remax.UI.Core.Jobs qualified as Jobs
@@ -136,14 +137,44 @@ lineStops st =
           , belowLine = stopsAt [here]
           }
 
+data ScreenPlace = OnlyScreenLine | FirstScreenLine | InnerScreenLine | LastScreenLine
+  deriving (Eq)
+
+screenPlace :: Types.St -> Brick.EventM Types.Name Types.St ScreenPlace
+screenPlace st =
+  case Types.currentFileMay st of
+    Just fv | Types.effectiveScreenLines st -> do
+      layout <- Nav.bodyRowLayout st fv
+      pure $ case layout of
+        SoftWrap.WrappedRows opts _ ->
+          let
+            ed = Types.fvEd fv
+            line = Z.currentLine (Modal.edZipper ed)
+            seg = SoftWrap.screenLineOf (SoftWrap.lineLayout opts line) (snd (Modal.cursorRC ed))
+          in
+            case (SoftWrap.wsScreenRow seg == 0, SoftWrap.wsIsLast seg) of
+              (True, True) -> OnlyScreenLine
+              (True, False) -> FirstScreenLine
+              (False, True) -> LastScreenLine
+              (False, False) -> InnerScreenLine
+        SoftWrap.LineRows -> OnlyScreenLine
+    _ -> pure OnlyScreenLine
+
+onLastScreenLine :: ScreenPlace -> Bool
+onLastScreenLine place = place == OnlyScreenLine || place == LastScreenLine
+
+onFirstScreenLine :: ScreenPlace -> Bool
+onFirstScreenLine place = place == OnlyScreenLine || place == FirstScreenLine
+
 enterThread :: Brick.EventM Types.Name Types.St Handled
 enterThread = do
   st <- State.get
+  place <- screenPlace st
   case belowLine (lineStops st) of
-    (first : _) -> do
+    (first : _) | onLastScreenLine place -> do
       State.modify (Types.setBand (Just first))
       pure Handled
-    [] -> pure Unhandled
+    _ -> pure Unhandled
 
 descendInto :: Brick.EventM Types.Name Types.St () -> Brick.EventM Types.Name Types.St ()
 descendInto = arriveBy Down
@@ -151,9 +182,10 @@ descendInto = arriveBy Down
 climbInto :: Brick.EventM Types.Name Types.St () -> Brick.EventM Types.Name Types.St ()
 climbInto move = do
   st <- State.get
+  place <- screenPlace st
   case reverse (aboveLine (lineStops st)) of
-    (nearest : _) -> State.modify (Types.setBand (Just nearest))
-    [] -> arriveBy Up move
+    (nearest : _) | onFirstScreenLine place -> State.modify (Types.setBand (Just nearest))
+    _ -> if onFirstScreenLine place then arriveBy Up move else move
 
 data Heading = Up | Down
   deriving (Eq)
@@ -193,11 +225,33 @@ moveBand d = do
         Just next | i + d >= 0 -> State.modify (Types.setBand next)
         _ -> do
           leaveBand
+          layout <- maybe (pure SoftWrap.LineRows) (Nav.bodyRowLayout st) (Types.currentFileMay st)
           case Types.currentFileMay st of
             Just fv ->
-              if d > 0
-                then descendInto (Nav.setEd (Types.stCurF st) (Modal.plainMove Z.moveDown (Types.fvEd fv)))
-                else arriveBy Up (Nav.setEd (Types.stCurF st) (Modal.plainMove Z.moveUp (Types.fvEd fv)))
+              let
+                ed = Types.fvEd fv
+                screens = Types.effectiveScreenLines st
+                stepDown
+                  | screens = \z -> case Z.linesBelow z of
+                      _ : _ -> Z.stepLines 1 0 z
+                      [] -> z
+                  | otherwise = Z.moveDown
+                stepUp =
+                  case layout of
+                    SoftWrap.WrappedRows opts _
+                      | screens ->
+                          \z -> case Z.linesAbove z of
+                            prev : _ ->
+                              Z.stepLines
+                                (-1)
+                                (SoftWrap.wsStart (SoftWrap.screenLineOf (SoftWrap.lineLayout opts prev) maxBound))
+                                z
+                            [] -> z
+                    _ -> Z.moveUp
+              in
+                if d > 0
+                  then descendInto (Nav.setEd (Types.stCurF st) (Modal.plainMove stepDown ed))
+                  else arriveBy Up (Nav.setEd (Types.stCurF st) (Modal.plainMove stepUp ed))
             Nothing -> pure ()
 
 leaveBand :: Brick.EventM Types.Name Types.St ()
