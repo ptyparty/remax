@@ -189,7 +189,7 @@ handleNotePopupKey ev np0 = do
       (View.Inline _, Just vp, Just fv) -> View.inlineEditorWidth (fst (Brick._vpSize vp)) fv
       (View.InInbox, _, _) -> popupRowWidth (View.igPreview (View.inboxGeometry columns))
       _ -> popupRowWidth (popupBoxWidth columns)
-    layout = SoftWrap.WrappedRows rowWidth
+    layout = SoftWrap.WrappedRows (SoftWrap.defaultWrapOpts rowWidth) SoftWrap.ScreenLineOn
     np =
       np0
         { Types.npEd =

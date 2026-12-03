@@ -324,6 +324,12 @@ test-suite retire
       Remax.RemoteCache
       Remax.Store
       Remax.WorkStore
+      Remax.SoftWrap
+      Remax.Zipper
+      Remax.Modal
+      Remax.Vi
+      Remax.Emacs
+      SoftWrapTest
   hs-source-dirs:
       test
       src

@@ -678,8 +678,8 @@ rowsBy n st z =
   case edRowLayout st of
     SoftWrap.LineRows ->
       foldr ($) z (replicate (abs n) (if n < 0 then Z.moveUp else Z.moveDown))
-    SoftWrap.WrappedRows width ->
-      Z.moveCursor (SoftWrap.rowsFrom width n (Z.getText z) (Z.cursorPosition z)) z
+    SoftWrap.WrappedRows opts _ ->
+      Z.moveCursor (SoftWrap.rowsFrom (SoftWrap.woWidth opts) n (Z.getText z) (Z.cursorPosition z)) z
 
 -- Word motions: the traversed span becomes the selection (anchor at the
 -- old cursor), matching helix's selection-first model.

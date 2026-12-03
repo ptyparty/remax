@@ -163,6 +163,12 @@ tests:
       - Remax.RemoteCache
       - Remax.Store
       - Remax.WorkStore
+      - Remax.SoftWrap
+      - Remax.Zipper
+      - Remax.Modal
+      - Remax.Vi
+      - Remax.Emacs
+      - SoftWrapTest
     dependencies:
       - array
       - base >= 4.17 && < 5

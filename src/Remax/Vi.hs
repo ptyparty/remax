@@ -270,7 +270,7 @@ normalKey keys ev ed =
       V.EvKey (V.KChar 't') [] -> ViPending keys {viWait = WaitFind FindTill}
       V.EvKey (V.KChar 'T') [] -> ViPending keys {viWait = WaitFind FindTillBack}
       _
-        | SoftWrap.WrappedRows _ <- Modal.edRowLayout ed
+        | SoftWrap.WrappedRows _ _ <- Modal.edRowLayout ed
         , Just dir <- rowStep ev ->
             done (Modal.plainMove (Modal.rowsBy (dir * count) ed) ed)
       _ ->

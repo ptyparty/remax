@@ -20,6 +20,7 @@ import Remax.NoteArchive qualified as NoteArchive
 import Remax.NoteExport qualified as NoteExport
 import Remax.Store qualified as Store
 import Remax.WorkStore qualified as WorkStore
+import SoftWrapTest qualified as SoftWrapTest
 import System.Directory qualified as Directory
 import System.Environment qualified as Env
 import System.Exit qualified as Exit
@@ -892,8 +893,9 @@ main = do
             , exampleReadOnlyOpenTakesNoWriteLock
             ]
       SQLite.close conn
+      softWrapOk <- SoftWrapTest.run
       let
         failures = [name | Check name ok <- examples, not ok]
       Monad.forM_ failures (putStrLn . ("FAILED: " <>))
-      Monad.unless (all QC.isSuccess results && null failures) Exit.exitFailure
+      Monad.unless (all QC.isSuccess results && null failures && softWrapOk) Exit.exitFailure
       putStrLn (show (length examples) ++ " example checks passed")

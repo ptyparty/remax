@@ -13,6 +13,9 @@ module Remax.Zipper
   , getText
   , lineCount
   , linesUpward
+  , linesAbove
+  , linesBelow
+  , stepLines
   , currentLine
   , cursorPosition
   , moveCursor
@@ -75,20 +78,41 @@ currentLine tz = tzLeft tz <> tzRight tz
 cursorPosition :: TextZipper T.Text -> (Int, Int)
 cursorPosition tz = (tzAboveLen tz, T.length (tzLeft tz))
 
+linesAbove :: TextZipper T.Text -> [T.Text]
+linesAbove = tzAbove
+
+linesBelow :: TextZipper T.Text -> [T.Text]
+linesBelow = tzBelow
+
 -- Clamps to the buffer, like the library it replaces.
 moveCursor :: (Int, Int) -> TextZipper T.Text -> TextZipper T.Text
-moveCursor (row, col) tz =
+moveCursor (row, col) tz = stepLines (row - tzAboveLen tz) col tz
+
+stepLines :: Int -> Int -> TextZipper T.Text -> TextZipper T.Text
+stepLines delta col tz =
   let
     total = lineCount tz
-    ls = getText tz
-    r = max 0 (min row (total - 1))
-    above = reverse (take r ls)
-    (line, below) = case drop r ls of
-      (l : rest) -> (l, rest)
-      [] -> (T.empty, [])
+    target = max 0 (min (tzAboveLen tz + delta) (total - 1))
+    steps = target - tzAboveLen tz
+    down n above below =
+      case below of
+        next : rest
+          | n > 1 -> down (n - 1) (next : above) rest
+          | otherwise -> (above, next, rest)
+        [] -> (above, T.empty, [])
+    up n above below =
+      case above of
+        prev : rest
+          | n > 1 -> up (n - 1) rest (prev : below)
+          | otherwise -> (rest, prev, below)
+        [] -> ([], T.empty, below)
+    (aboveNow, line, belowNow) = case compare steps 0 of
+      EQ -> (tzAbove tz, currentLine tz, tzBelow tz)
+      GT -> down steps (currentLine tz : tzAbove tz) (tzBelow tz)
+      LT -> up (negate steps) (tzAbove tz) (currentLine tz : tzBelow tz)
     c = max 0 (min col (T.length line))
   in
-    TextZipper above r (T.take c line) (T.drop c line) below (total - r - 1)
+    TextZipper aboveNow target (T.take c line) (T.drop c line) belowNow (total - target - 1)
 
 moveLeft :: TextZipper T.Text -> TextZipper T.Text
 moveLeft tz =

@@ -117,6 +117,14 @@ alias = "Array"
 qualified = { unqualified = true }
 
 [[forAnyModule.allowedQualifications]]
+module = "Data.Array.Unboxed"
+[[forAnyModule.allowedQualifications.importScheme]]
+qualified = { qualifiedPost = true }
+alias = "UArray"
+[[forAnyModule.allowedQualifications.importScheme]]
+qualified = { unqualified = true }
+
+[[forAnyModule.allowedQualifications]]
 module = "Data.Array.IO"
 [[forAnyModule.allowedQualifications.importScheme]]
 qualified = { qualifiedPost = true }
@@ -986,6 +994,12 @@ module = "Remax.Zipper"
 [[forAnyModule.allowedQualifications.importScheme]]
 qualified = { qualifiedPost = true }
 alias = "Z"
+
+[[forAnyModule.allowedQualifications]]
+module = "SoftWrapTest"
+[[forAnyModule.allowedQualifications.importScheme]]
+qualified = { qualifiedPost = true }
+alias = "SoftWrapTest"
 
 [[forAnyModule.allowedQualifications]]
 module = "System.Directory"
