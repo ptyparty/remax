@@ -12,6 +12,10 @@ module Remax.UI.Core.Ink
   , segsInk
   , emphInk
   , selInk
+  , sliceSegs
+  , segsInkTabs
+  , emphInkTabs
+  , selInkTabs
   , splitAtCol
   , markerAttrFor
   , meterW
@@ -23,6 +27,7 @@ import Brick qualified as Brick
 import Data.Text qualified as T
 import Graphics.Vty qualified as V
 import Remax.Highlight qualified as Highlight
+import Remax.SoftWrap qualified as SoftWrap
 import Remax.UI.Core.Attrs qualified as Attrs
 import Remax.UI.Core.Types qualified as Types
 import Remax.UI.Core.Widgets qualified as Widgets
@@ -68,9 +73,7 @@ inkT width attr t =
     then V.emptyImage
     else
       let
-        -- a column is never narrower than a character, so taking that
-        -- many characters cannot come up short of the budget
-        img = V.text' attr (T.take width t)
+        img = V.text' attr (SoftWrap.takeDisplayWidth width t)
       in
         if V.imageWidth img > width
           then V.cropRight width img
@@ -122,7 +125,10 @@ runsInk width parts =
 -- sets only a background, so a token keeps whatever colour the grammar
 -- gave it and gains the mark on top.
 emphInk :: Brick.AttrName -> PenSet -> Int -> [(Int, Int)] -> [Highlight.Seg] -> V.Image
-emphInk wash pens width spans segs =
+emphInk wash pens width spans segs = runsInk width (emphRuns wash pens spans segs)
+
+emphRuns :: Brick.AttrName -> PenSet -> [(Int, Int)] -> [Highlight.Seg] -> [(PenSet, [Highlight.Seg])]
+emphRuns wash pens spans segs =
   let
     washed = penUnder wash pens
     go _ [] rest = [(pens, rest)]
@@ -133,11 +139,14 @@ emphInk wash pens width spans segs =
       in
         (pens, before) : (washed, mid) : go (e + 1) more after
   in
-    runsInk width (go 0 spans segs)
+    go 0 spans segs
 
 -- Token runs with the char selection's columns highlighted.
 selInk :: PenSet -> Int -> [Highlight.Seg] -> Int -> Maybe Int -> V.Image
-selInk pens width segs s mEnd =
+selInk pens width segs s mEnd = runsInk width (selRuns pens segs s mEnd)
+
+selRuns :: PenSet -> [Highlight.Seg] -> Int -> Maybe Int -> [(PenSet, [Highlight.Seg])]
+selRuns pens segs s mEnd =
   let
     (before, rest) = splitAtCol s segs
     (mid, after) = case mEnd of
@@ -149,7 +158,45 @@ selInk pens width segs s mEnd =
       [] -> [(penBaseName pens, " ")]
       ms -> ms
   in
-    runsInk width [(pens, before), (selPens, midSegs), (pens, after)]
+    [(pens, before), (selPens, midSegs), (pens, after)]
+
+runsInkTabs :: Int -> Int -> Int -> [(PenSet, [Highlight.Seg])] -> V.Image
+runsInkTabs tabstop startVcol width parts =
+  let
+    pieces = concatMap (\(pens, segs) -> map (\(a, t) -> (penFor pens a, t)) segs) parts
+    go _ _ [] = []
+    go left vcol ((attr, t) : rest) =
+      if left <= 0
+        then []
+        else
+          let
+            (expanded, vcolNext) = SoftWrap.expandTabsAt tabstop vcol t
+            img = inkT left attr expanded
+          in
+            img : go (left - V.imageWidth img) vcolNext rest
+  in
+    V.horizCat (go width startVcol pieces)
+
+segsInkTabs :: Int -> Int -> PenSet -> Int -> [Highlight.Seg] -> V.Image
+segsInkTabs tabstop startVcol pens width segs = runsInkTabs tabstop startVcol width [(pens, segs)]
+
+emphInkTabs :: Int -> Int -> Brick.AttrName -> PenSet -> Int -> [(Int, Int)] -> [Highlight.Seg] -> V.Image
+emphInkTabs tabstop startVcol wash pens width spans segs =
+  runsInkTabs tabstop startVcol width (emphRuns wash pens spans segs)
+
+selInkTabs :: Int -> Int -> PenSet -> Int -> [Highlight.Seg] -> Int -> Maybe Int -> V.Image
+selInkTabs tabstop startVcol pens width segs s mEnd =
+  runsInkTabs tabstop startVcol width (selRuns pens segs s mEnd)
+
+sliceSegs :: [SoftWrap.WrapSeg] -> [Highlight.Seg] -> [(SoftWrap.WrapSeg, [Highlight.Seg])]
+sliceSegs wsegs toks =
+  case wsegs of
+    [] -> []
+    wseg : more ->
+      let
+        (taken, rest) = splitAtCol (SoftWrap.wsEnd wseg - SoftWrap.wsStart wseg) toks
+      in
+        (wseg, taken) : sliceSegs more rest
 
 splitAtCol :: Int -> [Highlight.Seg] -> ([Highlight.Seg], [Highlight.Seg])
 splitAtCol =

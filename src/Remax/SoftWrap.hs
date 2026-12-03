@@ -8,6 +8,8 @@ module Remax.SoftWrap
   , WrapSeg (..)
   , LineLayout
   , displayWidthAt
+  , expandTabsAt
+  , takeDisplayWidth
   , breakIndent
   , lineLayout
   , windowColumn
@@ -110,6 +112,32 @@ displayWidthAt tabstop vcol ch =
     ts = max 1 tabstop
   in
     if ch == '\t' then ts - (vcol `mod` ts) else V.safeWcwidth ch
+
+expandTabsAt :: Int -> Int -> T.Text -> (T.Text, Int)
+expandTabsAt tabstop vcol text =
+  let
+    step col ch =
+      let
+        width = displayWidthAt tabstop col ch
+      in
+        (col + width, if ch == '\t' then replicate width ' ' else [ch])
+    (final, pieces) = List.mapAccumL step vcol (T.unpack text)
+  in
+    (T.pack (concat pieces), final)
+
+takeDisplayWidth :: Int -> T.Text -> T.Text
+takeDisplayWidth budget text =
+  let
+    go used n cs =
+      case cs of
+        [] -> n
+        c : rest ->
+          let
+            w = V.safeWcwidth c
+          in
+            if used + w > budget && w > 0 then n else go (used + w) (n + 1) rest
+  in
+    if budget <= 0 then T.empty else T.take (go 0 0 (T.unpack text)) text
 
 breakIndent :: Int -> Int -> T.Text -> Int
 breakIndent width tabstop text =

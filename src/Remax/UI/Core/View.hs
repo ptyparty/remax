@@ -34,6 +34,10 @@ module Remax.UI.Core.View
   , collapseSelection
   , selectRow
   , cursorDisplayRow
+  , bodyContentWidth
+  , bodyWrapOpts
+  , rowScreenHeight
+  , cursorSubRow
   ) where
 
 import Brick qualified as Brick
@@ -48,6 +52,7 @@ import Graphics.Vty qualified as V
 import Remax.Conversation qualified as Conv
 import Remax.DiffModel qualified as DiffModel
 import Remax.Modal qualified as Modal
+import Remax.SoftWrap qualified as SoftWrap
 import Remax.Store qualified as Store
 import Remax.UI.Core.Anchor qualified as Anchor
 import Remax.UI.Core.Types qualified as Types
@@ -366,6 +371,32 @@ gutterWidth fv = length (show (max 1 (Modal.bufferLineCount (Types.fvEd fv))))
 
 noteTextWidth :: Int -> Types.FileView -> Int
 noteTextWidth paneWidth fv = max 12 (paneWidth - (gutterWidth fv + 5))
+
+bodyContentWidth :: Int -> Types.FileView -> Int
+bodyContentWidth paneWidth fv = max 1 (paneWidth - (gutterWidth fv + 5))
+
+bodyWrapOpts :: Types.St -> Int -> Types.FileView -> Maybe SoftWrap.WrapOpts
+bodyWrapOpts st paneWidth fv =
+  if Types.stSoftWrap st
+    then Just (SoftWrap.defaultWrapOpts (bodyContentWidth paneWidth fv))
+    else Nothing
+
+rowScreenHeight :: Maybe SoftWrap.WrapOpts -> DiffModel.RowR -> Int
+rowScreenHeight wrapOpts r =
+  case wrapOpts of
+    Nothing -> 1
+    Just opts -> SoftWrap.rowScreenHeight opts (DiffModel.rText r)
+
+cursorSubRow :: Maybe SoftWrap.WrapOpts -> Types.FileView -> Int
+cursorSubRow wrapOpts fv =
+  case wrapOpts of
+    Nothing -> 0
+    Just opts ->
+      let
+        ed = Types.fvEd fv
+        layout = SoftWrap.lineLayout opts (Z.currentLine (Modal.edZipper ed))
+      in
+        fst (SoftWrap.cursorScreenPos layout (snd (Modal.cursorRC ed)))
 
 inlineEditorWidth :: Int -> Types.FileView -> Int
 inlineEditorWidth paneWidth fv = boxInnerWidth (noteTextWidth paneWidth fv)

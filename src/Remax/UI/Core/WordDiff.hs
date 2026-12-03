@@ -4,6 +4,7 @@
 module Remax.UI.Core.WordDiff
   ( intralineSpans
   , shiftSpans
+  , clipSpans
   ) where
 
 import Data.Algorithm.Diff qualified as Diff
@@ -215,4 +216,11 @@ shiftSpans off =
   Maybe.mapMaybe
     ( \(s, e) ->
         if e < off then Nothing else Just (max 0 (s - off), e - off)
+    )
+
+clipSpans :: Int -> Int -> [(Int, Int)] -> [(Int, Int)]
+clipSpans s0 s1 =
+  Maybe.mapMaybe
+    ( \(a, b) ->
+        if b >= s0 && a < s1 then Just (max s0 a - s0, min (s1 - 1) b - s0) else Nothing
     )

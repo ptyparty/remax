@@ -13,6 +13,7 @@ module Remax.UI.Model.Nav
   , scrollHunkIntoView
   , scrollTrayToCurrent
   , withCursorHeld
+  , renderedDelta
   , RunStep (..)
   , planRun
   , takeRun
@@ -220,11 +221,13 @@ scrollHunkIntoViewOf fv = do
     rs = Types.fvRuns fv
     h = Types.clampH rs (Types.stCurH st)
     inCurrentRun (_, row) = DiffModel.rRunIx row == Just h
-    runRows = map fst (filter inCurrentRun (zip [0 :: Int ..] (Types.fvRows fv)))
+    runItems = filter inCurrentRun (zip [0 :: Int ..] (Types.fvRows fv))
+    runRows = map fst runItems
   case (mvp, runRows) of
     (Just vp, (start : _)) -> do
       let
-        len = length runRows
+        wrapOpts = View.bodyWrapOpts st (fst (Brick._vpSize vp)) fv
+        len = sum (map (View.rowScreenHeight wrapOpts . snd) runItems)
         vpH = snd (Brick._vpSize vp)
         -- the body draws from its window's first row, so the viewport's
         -- coordinates are relative to that same origin. A jump can land
@@ -247,13 +250,31 @@ renderedLine :: Types.St -> Brick.Viewport -> Types.FileView -> Int -> Int -> In
 renderedLine st vp fv origin out =
   let
     noteRoom = View.noteTextWidth (fst (Brick._vpSize vp)) fv
+    wrapOpts = View.bodyWrapOpts st (fst (Brick._vpSize vp)) fv
     rowsIn = max 0 (out - origin)
   in
     -- best-effort correction for virtual note rows rendered above
     -- the row (exact when the render window covers them)
-    rowsIn
+    sum (map (View.rowScreenHeight wrapOpts) (take rowsIn (drop origin (Types.fvRows fv))))
       + sum (map (Threads.rowLineCount st noteRoom . Anchor.conversationsAt st fv) [origin .. origin + rowsIn - 1])
       + sum (map length (take (rowsIn + 1) (drop origin (View.shownGuideLines noteRoom st (Types.fvRows fv)))))
+
+renderedDelta :: Types.St -> Brick.Viewport -> Types.FileView -> Int -> Int -> Int
+renderedDelta st vp fv oldOrigin newOrigin =
+  if newOrigin >= oldOrigin
+    then blockOffset st vp fv oldOrigin newOrigin
+    else negate (blockOffset st vp fv newOrigin oldOrigin)
+
+blockOffset :: Types.St -> Brick.Viewport -> Types.FileView -> Int -> Int -> Int
+blockOffset st vp fv lo hi =
+  let
+    noteRoom = View.noteTextWidth (fst (Brick._vpSize vp)) fv
+    wrapOpts = View.bodyWrapOpts st (fst (Brick._vpSize vp)) fv
+    count = max 0 (hi - lo)
+  in
+    sum (map (View.rowScreenHeight wrapOpts) (take count (drop lo (Types.fvRows fv))))
+      + sum (map (Threads.rowLineCount st noteRoom . Anchor.conversationsAt st fv) [lo .. hi - 1])
+      + sum (map length (take count (drop lo (View.shownGuideLines noteRoom st (Types.fvRows fv)))))
 
 newtype ScreenOffset = ScreenOffset {screenOffsetLines :: Int}
 
@@ -278,7 +299,21 @@ cursorScreenOffset = do
     vp <- mvp
     let
       cursorOut = fst (View.bodyWindow screenRows st fv)
-    Just (ScreenOffset (renderedLine st vp fv (Types.fvOrigin fv) cursorOut - Brick._vpTop vp))
+    Just (ScreenOffset (renderedLine st vp fv (Types.fvOrigin fv) cursorOut + cursorSubRowAt st vp fv cursorOut - Brick._vpTop vp))
+
+cursorSubRowAt :: Types.St -> Brick.Viewport -> Types.FileView -> Int -> Int
+cursorSubRowAt st vp fv cursorOut =
+  let
+    onCursorLine =
+      (Types.safeIdx (Types.fvRows fv) cursorOut >>= DiffModel.rNewRow) == Just (fst (Modal.cursorRC (Types.fvEd fv)))
+    inlineNoteOpen =
+      case fmap (View.popupPlacement st) (Types.stNotePopup st) of
+        Just (View.Inline _) -> True
+        _ -> False
+  in
+    if inlineNoteOpen || not onCursorLine
+      then 0
+      else View.cursorSubRow (View.bodyWrapOpts st (fst (Brick._vpSize vp)) fv) fv
 
 holdCursorAt :: ScreenOffset -> Brick.EventM Types.Name Types.St ()
 holdCursorAt offset = do
@@ -292,7 +327,7 @@ holdCursorAt offset = do
         lastLine = max 0 (snd (Brick._vpSize vp) - 1)
         kept = max 0 (min lastLine (screenOffsetLines offset))
       State.modify (Verdict.updateFile (Types.stCurF st) (\f -> f {Types.fvOrigin = origin}))
-      Brick.setTop (Brick.viewportScroll Types.BodyVP) (max 0 (renderedLine st vp fv origin cursorOut - kept))
+      Brick.setTop (Brick.viewportScroll Types.BodyVP) (max 0 (renderedLine st vp fv origin cursorOut + cursorSubRowAt st vp fv cursorOut - kept))
     _ -> pure ()
 
 -- Center the tray on the current hunk's entry. Also needed whenever the

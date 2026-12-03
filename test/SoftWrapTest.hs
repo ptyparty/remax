@@ -368,6 +368,65 @@ propSoftRows c =
       , T.concat (map SoftWrap.srText second) QC.=== "tail"
       ]
 
+newtype TabText = TabText (Int, Int, T.Text)
+  deriving (Show)
+
+instance QC.Arbitrary TabText where
+  arbitrary = do
+    tabstop <- QC.choose (1, 8)
+    vcol <- QC.choose (0, 40)
+    text <- genText
+    pure (TabText (tabstop, vcol, text))
+  shrink (TabText (ts, v, t)) =
+    map (\t2 -> TabText (ts, v, t2)) (map T.pack (QC.shrinkList (const []) (T.unpack t)))
+
+propExpandTabsWidth :: TabText -> QC.Property
+propExpandTabsWidth (TabText (tabstop, vcol, text)) =
+  let
+    (expanded, final) = SoftWrap.expandTabsAt tabstop vcol text
+  in
+    QC.conjoin
+      [ V.imageWidth (V.text' V.defAttr expanded) QC.=== final - vcol
+      , QC.counterexample "no tabs remain" (T.all (/= '\t') expanded)
+      , T.filter (/= ' ') expanded QC.=== T.filter (\c -> c /= ' ' && c /= '\t') text
+      ]
+
+propSegmentRendering :: Case -> QC.Property
+propSegmentRendering c =
+  let
+    o = caseOpts c
+    w = widthOf c
+    t = caseText c
+    layout = layoutOf c
+    render seg i =
+      let
+        slice = T.take i (T.drop (SoftWrap.wsStart seg) t)
+      in
+        V.imageWidth (V.text' V.defAttr (fst (SoftWrap.expandTabsAt (SoftWrap.woTabstop o) (SoftWrap.wsStartVcol seg) slice)))
+    overflows i =
+      let
+        col = SoftWrap.windowColumn layout i
+      in
+        col `mod` w + SoftWrap.displayWidthAt (SoftWrap.woTabstop o) col (T.index t i) > w
+    check seg =
+      let
+        start = SoftWrap.wsStart seg
+        end = SoftWrap.wsEnd seg
+        row = SoftWrap.wsScreenRow seg
+        width = render seg (end - start)
+        placed i =
+          QC.counterexample
+            ("char " <> show i)
+            (SoftWrap.wsLeadCols seg + render seg (i - start) QC.=== SoftWrap.windowColumn layout i - row * w)
+        fits =
+          QC.counterexample
+            ("segment width " <> show width)
+            (any overflows [start .. end - 1] || SoftWrap.wsLeadCols seg + width <= w)
+      in
+        if start < end then QC.conjoin (fits : map placed (filter (`elem` refStarts t) [start .. end - 1])) else QC.property True
+  in
+    QC.conjoin (map check (SoftWrap.wrapSegments layout))
+
 example :: String -> QC.Property -> (String, QC.Property)
 example name prop = (name, QC.once prop)
 
@@ -405,6 +464,17 @@ unitTests =
         [ SoftWrap.defaultWrapOpts 0 QC.=== SoftWrap.WrapOpts 1 4 SoftWrap.WordBreak SoftWrap.NoBreakIndent
         , SoftWrap.defaultWrapOpts 30 QC.=== SoftWrap.WrapOpts 30 4 SoftWrap.WordBreak SoftWrap.NoBreakIndent
         ]
+  , example "takeDisplayWidth preserves combining marks within column budget" $
+      let
+        marked = "a\x301\&b\x301\&cdefghij"
+      in
+        QC.conjoin
+          [ SoftWrap.takeDisplayWidth 10 marked QC.=== marked
+          , SoftWrap.takeDisplayWidth 2 marked QC.=== "a\x301\&b\x301"
+          , SoftWrap.takeDisplayWidth 1 "中a" QC.=== ""
+          , SoftWrap.takeDisplayWidth 2 "中a" QC.=== "中"
+          , SoftWrap.takeDisplayWidth 0 marked QC.=== ""
+          ]
   , example "windowColumnAt handles leading zero-width BOM or mark" $
       QC.conjoin
         [ SoftWrap.windowColumnAt (wordWrap 8 "\xfeff\&ab") 0 QC.=== 0
@@ -598,6 +668,14 @@ unitTests =
           , SoftWrap.screenLineEnd (hardWrap 8 t) t 0 QC.=== 8
           , SoftWrap.screenLineEnd (hardWrap 4 "ab\tcdef") "ab\tcdef" 0 QC.=== 2
           ]
+  , example "expandTabsAt" $
+      QC.conjoin
+        [ SoftWrap.expandTabsAt 4 0 "a\tb" QC.=== ("a   b", 5)
+        , SoftWrap.expandTabsAt 4 3 "\t" QC.=== (" ", 4)
+        , SoftWrap.expandTabsAt 0 2 "\t" QC.=== (" ", 3)
+        , SoftWrap.expandTabsAt 4 0 "中\t" QC.=== ("中  ", 4)
+        , SoftWrap.expandTabsAt 4 7 "" QC.=== ("", 7)
+        ]
   , example "softRows and rowsFrom follow display width" $
       QC.conjoin
         [ map SoftWrap.srText (SoftWrap.softRows 8 ["hello world foo"]) QC.=== ["hello ", "world ", "foo"]
@@ -758,6 +836,8 @@ tests =
        , ("text without break characters wraps the same either way", QC.property propNoBreakCharsAgree)
        , ("screenLineEnd is the end or one before", QC.property propScreenLineEnd)
        , ("softRows rebuild the line", QC.property propSoftRows)
+       , ("expanded tabs render as wide as the columns they cover", QC.property propExpandTabsWidth)
+       , ("a segment renders where the layout put it", QC.property propSegmentRendering)
        , ("moveCursor agrees with the getText model", propMoveCursorModel)
        , ("stepLines agrees with the getText model", propStepLinesModel)
        , ("moveCursor to the cursor changes nothing", propMoveCursorFixesPosition)

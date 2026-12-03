@@ -19,6 +19,7 @@ import Remax.DiffModel qualified as DiffModel
 import Remax.Highlight qualified as Highlight
 import Remax.LineRange qualified as LineRange
 import Remax.Modal qualified as Modal
+import Remax.SoftWrap qualified as SoftWrap
 import Remax.Store qualified as Store
 import Remax.UI.Core.Anchor qualified as Anchor
 import Remax.UI.Core.Attrs qualified as Attrs
@@ -97,8 +98,6 @@ data WindowView = WindowView
   , wvHi :: Int
   , wvCursorOut :: Int
   , wvItems :: [RowItem]
-  , wvGuideRows :: [[Types.GuideLine]]
-  , wvThreadRows :: [[Threads.ThreadLine]]
   }
 
 data RowPaint = RowPaint
@@ -121,15 +120,11 @@ renderFile paneWidth screenRows st fv =
     curCol = snd (Modal.cursorRC (Types.fvEd fv))
     -- how far the whole window is shifted right; every line shifts in
     -- step, so it is worked out once rather than per row
-    hOff = View.hScrollFor paneWidth numW curCol
+    hOff = if Types.stSoftWrap st then 0 else View.hScrollFor paneWidth numW curCol
     -- keep a margin of context visible around the cursor, so the view
     -- scrolls before the cursor reaches the top or bottom edge; virtual
     -- note rows above the cursor shift where it lands in the rendering
     cursorIn = wvCursorOut view - wvLo view
-    notesAbove =
-      sum (map length (take cursorIn (wvThreadRows view)))
-        + sum (map length (take (cursorIn + 1) (wvGuideRows view)))
-    cursorRender = cursorIn + notesAbove
     scrollOff = Config.cfgScrolloff (Types.stConfig st)
     inline = do
       np <- Types.stNotePopup st
@@ -150,7 +145,13 @@ renderFile paneWidth screenRows st fv =
             , if roomy focus then sfBottom focus else sfRow focus
             , Brick.showCursor Types.TheCursor (Brick.Location (sfCol focus, sfRow focus)) bodyImg
             )
-          Nothing -> (cursorRender, cursorRender, bodyImg)
+          Nothing ->
+            let
+              cursorRender =
+                sum (map (\b -> length (blAbove b) + length (blLines b)) (take cursorIn blocks))
+                  + maybe 0 (length . blAbove) (Types.safeIdx blocks cursorIn)
+            in
+              (cursorRender, cursorRender, bodyImg)
         marginTop = max 0 (focusTop - scrollOff)
         marginHeight = focusBottom + scrollOff - marginTop + 1
       BrickTypes.render (Brick.visibleRegion (Brick.Location (0, marginTop)) (1, marginHeight) placed)
@@ -200,8 +201,6 @@ windowView paneWidth screenRows st fv =
       , wvHi = hi
       , wvCursorOut = cursorOut
       , wvItems = List.zipWith7 item [lo ..] (zip windowed levels) points guideRows emphs threadRows marks
-      , wvGuideRows = guideRows
-      , wvThreadRows = threadRows
       }
 
 -- The gutter glyph a conversation gives its line: a GitHub thread
@@ -268,20 +267,28 @@ rowImages paneWidth st fv pens numW hOff inline item =
     -- reviewed lines keep their full syntax colors; the gutter dot
     -- and the tray checkmark already say "answered for", and dimming
     -- whole regions made the buffer feel murky
-    drawn =
-      Ink.spanInk
-        paneWidth
-        [ barInk paint
-        , statusInk paint r
-        , numInk paint r
-        , markInk paint r
-        , contentInk paint (Modal.charSelection ed) (riEmph item) r
-        ]
-    lineImg =
+    wrapped = fmap (\opts -> (opts, SoftWrap.lineLayout opts (DiffModel.rText r))) (View.bodyWrapOpts st paneWidth fv)
+    fitted img =
       if inSel || Maybe.isJust wash
-        then Ink.fitRow (Ink.penPlain (rpRowPens paint)) paneWidth drawn
-        else drawn
-    lineRows = lineImg : map (threadInk paneWidth paint selectedPost) (riThreads item)
+        then Ink.fitRow (Ink.penPlain (rpRowPens paint)) paneWidth img
+        else img
+    lineImgs =
+      case wrapped of
+        Nothing ->
+          [ fitted
+              ( Ink.spanInk
+                  paneWidth
+                  [ barInk paint
+                  , statusInk paint r
+                  , numInk paint r
+                  , markInk paint r
+                  , contentInk paint (Modal.charSelection ed) (riEmph item) r
+                  ]
+              )
+          ]
+        Just (opts, layout) ->
+          map fitted (wrappedLineImgs paneWidth paint opts layout (Modal.charSelection ed) (riEmph item) r)
+    lineRows = lineImgs ++ map (threadInk paneWidth paint selectedPost) (riThreads item)
     above = map (guideInk paneWidth paint) (riGuide item)
   in
     case inline of
@@ -309,11 +316,105 @@ rowImages paneWidth st fv pens numW hOff inline item =
         Block
           { blAbove = above
           , blLines = lineRows
-          , blFocus =
-              if isCursor
-                then Just BlockFocus {bfRow = 0, bfCol = numW + 5 + snd (Modal.cursorRC ed) - hOff, bfFirst = 0, bfLast = 0}
-                else Nothing
+          , blFocus = if isCursor then Just (lineFocus numW hOff ed (fmap snd wrapped)) else Nothing
           }
+
+lineFocus :: Int -> Int -> Modal.EdState -> Maybe SoftWrap.LineLayout -> BlockFocus
+lineFocus numW hOff ed wrapped =
+  let
+    col = snd (Modal.cursorRC ed)
+  in
+    case wrapped of
+      Nothing -> BlockFocus {bfRow = 0, bfCol = numW + 5 + col - hOff, bfFirst = 0, bfLast = 0}
+      Just layout ->
+        let
+          (subRow, subCol) = SoftWrap.cursorScreenPos layout col
+        in
+          BlockFocus {bfRow = subRow, bfCol = numW + 5 + subCol, bfFirst = subRow, bfLast = subRow}
+
+wrappedLineImgs ::
+  Int ->
+  RowPaint ->
+  SoftWrap.WrapOpts ->
+  SoftWrap.LineLayout ->
+  Maybe ((Int, Int), (Int, Int)) ->
+  [(Int, Int)] ->
+  DiffModel.RowR ->
+  [V.Image]
+wrappedLineImgs paneWidth paint opts layout charSel emph r =
+  let
+    paintSeg (wseg, toks) =
+      Ink.spanInk
+        paneWidth
+        ( gutterPieces paint r wseg
+            ++ [wrappedContentInk paint opts charSel emph r wseg toks]
+        )
+  in
+    map paintSeg (Ink.sliceSegs (SoftWrap.wrapSegments layout) (wrappedTokens r))
+
+wrappedTokens :: DiffModel.RowR -> [Highlight.Seg]
+wrappedTokens r =
+  if DiffModel.rMark r == '-'
+    then case Widgets.nonEmptySegs (DiffModel.rToks r) of
+      [] -> [(Attrs.removedTextAttr, DiffModel.rText r)]
+      _ -> DiffModel.rToks r
+    else Verdict.effRuns r
+
+gutterPieces :: RowPaint -> DiffModel.RowR -> SoftWrap.WrapSeg -> [Int -> V.Image]
+gutterPieces paint r wseg =
+  if SoftWrap.wsScreenRow wseg == 0
+    then [barInk paint, statusInk paint r, numInk paint r, markInk paint r]
+    else [barInk paint, contGutterInk paint, hangInk paint (SoftWrap.wsLeadCols wseg)]
+
+contGutterInk :: RowPaint -> Int -> V.Image
+contGutterInk paint left =
+  Ink.inkT left (Ink.penPlain (rpRowPens paint)) (T.replicate (rpNumW paint + 4) " ")
+
+hangInk :: RowPaint -> Int -> Int -> V.Image
+hangInk paint lead left =
+  Ink.inkT left (Ink.penPlain (rpRowPens paint)) (T.replicate lead " ")
+
+clipSelection :: SoftWrap.WrapSeg -> (Int, Maybe Int) -> Maybe (Int, Maybe Int)
+clipSelection wseg (cs, mEnd) =
+  let
+    start = SoftWrap.wsStart wseg
+    end = SoftWrap.wsEnd wseg
+    reachesSegment = if SoftWrap.wsIsLast wseg then cs <= end else cs < end
+    endsBefore = maybe False (< start) mEnd
+  in
+    if reachesSegment && not endsBefore
+      then Just (max start cs - start, fmap (\e -> min (end - 1) e - start) mEnd)
+      else Nothing
+
+wrappedContentInk ::
+  RowPaint ->
+  SoftWrap.WrapOpts ->
+  Maybe ((Int, Int), (Int, Int)) ->
+  [(Int, Int)] ->
+  DiffModel.RowR ->
+  SoftWrap.WrapSeg ->
+  [Highlight.Seg] ->
+  Int ->
+  V.Image
+wrappedContentInk paint opts charSel emph r wseg toks left =
+  let
+    rowPens = rpRowPens paint
+    tabstop = SoftWrap.woTabstop opts
+    vcol = SoftWrap.wsStartVcol wseg
+    marks = WordDiff.clipSpans (SoftWrap.wsStart wseg) (SoftWrap.wsEnd wseg) emph
+    wash = if DiffModel.rMark r == '-' then Attrs.removedWordAttr else Attrs.addedWordAttr
+  in
+    case rowSpan charSel r >>= clipSelection wseg of
+      Just (s, mEnd) -> Ink.selInkTabs tabstop vcol rowPens left toks s mEnd
+      Nothing
+        | not (null marks) -> Ink.emphInkTabs tabstop vcol wash rowPens left marks toks
+        | otherwise ->
+            case Widgets.nonEmptySegs toks of
+              [] ->
+                if SoftWrap.wsScreenRow wseg == 0
+                  then Ink.inkT left (Ink.penPlain rowPens) " "
+                  else V.emptyImage
+              filled -> Ink.segsInkTabs tabstop vcol rowPens left filled
 
 boxInk :: Int -> RowPaint -> V.Image -> V.Image
 boxInk paneWidth paint box =
