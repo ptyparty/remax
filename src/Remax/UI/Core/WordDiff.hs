@@ -81,6 +81,7 @@ matchShare wm = (wmKeptChars wm * 1000) `div` max 1 (wmChars wm)
 -- WhitespaceIgnored the blanks are dropped before the comparison rather
 -- than merely discounted — having said spacing is not a difference,
 -- pointing at it anyway would be the noise that setting exists to avoid.
+-- Under IndentationIgnored only the leading blanks are dropped.
 wordMatch :: DiffModel.WhitespaceMode -> T.Text -> T.Text -> WordMatch
 wordMatch mode oldLine newLine =
   let

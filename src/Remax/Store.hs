@@ -430,17 +430,21 @@ recordView conn repo tab mode = do
     "INSERT INTO session_view (repo, mode) VALUES (?, ?)\
     \ ON CONFLICT(repo) DO UPDATE SET mode = excluded.mode, since = datetime('now')"
     (repo, mode)
-  SQLite.execute
-    conn
-    "INSERT INTO session_view_by_tab (repo, tab, mode) VALUES (?, ?, ?)\
-    \ ON CONFLICT(repo, tab) DO UPDATE SET mode = excluded.mode, since = datetime('now')"
-    (repo, tab, mode)
+  Monad.unless (T.null tab) $
+    SQLite.execute
+      conn
+      "INSERT INTO session_view_by_tab (repo, tab, mode) VALUES (?, ?, ?)\
+      \ ON CONFLICT(repo, tab) DO UPDATE SET mode = excluded.mode, since = datetime('now')"
+      (repo, tab, mode)
 
 sessionView :: SQLite.Connection -> T.Text -> T.Text -> IO (Maybe T.Text)
 sessionView conn repo tab = do
   ours <-
-    SQLite.query conn "SELECT mode FROM session_view_by_tab WHERE repo = ? AND tab = ?" (repo, tab) ::
-      IO [SQLite.Only T.Text]
+    if T.null tab
+      then pure []
+      else
+        SQLite.query conn "SELECT mode FROM session_view_by_tab WHERE repo = ? AND tab = ?" (repo, tab) ::
+          IO [SQLite.Only T.Text]
   anyone <-
     SQLite.query conn "SELECT mode FROM session_view WHERE repo = ?" (SQLite.Only repo) ::
       IO [SQLite.Only T.Text]

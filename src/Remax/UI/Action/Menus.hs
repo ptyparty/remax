@@ -300,7 +300,7 @@ spaceMenuEntries =
   , ("e", "$EDITOR here", Editor.editCurrent)
   , ("p", "walk filter: pending / unresolved / all", VerdictAction.cycleWalkFilter)
   , ("I", "importance filter: critical / high+ / middle+ / any", VerdictAction.cycleImportanceFloor)
-  , ("w", "toggle ignore whitespace", Settings.toggleIgnoreWs)
+  , ("w", "whitespace: counts / ignored / indentation ignored", Settings.toggleIgnoreWs)
   , ("W", "toggle soft wrap", Settings.toggleSoftWrap)
   , ("u", "resolve or unresolve the thread, or resolve the note here", resolveOrUnnote)
   , ("U", "unmark: take the verdicts off the selection", VerdictAction.clearVerdictBySelection)

@@ -82,6 +82,8 @@ data DiffParts = DiffParts
 -- Whether spacing is part of what makes two lines different. Under
 -- WhitespaceIgnored a reindent, a retab and a rewrap all stop being
 -- changes — which is the point, on a commit that reformatted as it went.
+-- Under IndentationIgnored only leading spacing stops counting, so a
+-- reindent vanishes while spacing inside or after a line still shows.
 data WhitespaceMode = WhitespaceMatters | WhitespaceIgnored | IndentationIgnored
   deriving (Eq, Show)
 
@@ -95,10 +97,16 @@ whitespaceModeToText mode =
 whitespaceModeFromText :: T.Text -> Maybe WhitespaceMode
 whitespaceModeFromText raw =
   case T.toLower (T.strip raw) of
-    "0" -> Just WhitespaceMatters
-    "1" -> Just WhitespaceIgnored
     "indent" -> Just IndentationIgnored
-    _ -> Nothing
+    "true" -> Just WhitespaceIgnored
+    "yes" -> Just WhitespaceIgnored
+    "false" -> Just WhitespaceMatters
+    "no" -> Just WhitespaceMatters
+    text ->
+      case reads (T.unpack text) :: [(Int, String)] of
+        [(0, "")] -> Just WhitespaceMatters
+        [(_, "")] -> Just WhitespaceIgnored
+        _ -> Nothing
 
 -- A line as the diff compares it, beside the line as it is shown. The two
 -- part company as soon as whitespace stops counting: equality reads dlKey

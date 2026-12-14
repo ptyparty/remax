@@ -632,7 +632,7 @@ reviewEntry entry =
 
 isBotLogin :: T.Text -> Bool
 isBotLogin login =
-  "[bot]" `T.isSuffixOf` login || "copilot" `T.isPrefixOf` T.toLower login || login == "github-actions"
+  "[bot]" `T.isSuffixOf` login || T.toLower login `elem` ["copilot", "copilot-pull-request-reviewer", "copilot-swe-agent"] || login == "github-actions"
 
 unescapeTsv :: T.Text -> T.Text
 unescapeTsv = T.replace "\t" " " . T.replace "\n" " " . T.replace "\r" "" . tsvField
