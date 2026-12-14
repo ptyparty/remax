@@ -45,8 +45,9 @@ openFileFinder :: Brick.EventM Types.Name Types.St ()
 openFileFinder = openTreeIn Types.TreeFlat
 
 -- What the dialog lists, under whatever scope the session is in. Three
--- exclusions hide a file: git's own, .remaxignore's, and the files
--- .gitattributes marks generated — and showing everything means dropping
+-- exclusions hide a file: git's own, .remaxignore's, and, among the
+-- changed files, the ones .gitattributes marks generated — and showing
+-- everything means dropping
 -- all of them, since a reader asking for the ignored
 -- files does not care which list did the ignoring.
 treeSources :: Types.St -> IO ([FilePath], Map.Map FilePath Git.PathStat)
@@ -64,7 +65,7 @@ treeSources st = do
         (Types.stConfig st)
         (Types.effectiveMode st)
         root
-        (Set.toList (Set.fromList (files ++ Map.keys stats)))
+        (Map.keys stats)
   let
     hide path = case scope of
       Git.AllFiles -> False

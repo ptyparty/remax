@@ -20,7 +20,7 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe qualified as Maybe
 import Data.Set qualified as Set
 import Data.Text qualified as T
-import Remax.Config qualified as Config
+import Remax.ChangeSet qualified as ChangeSet
 import Remax.Conversation qualified as Conv
 import Remax.Git qualified as Git
 import Remax.Store qualified as Store
@@ -311,7 +311,7 @@ describeRepo :: Types.St -> FilePath -> IO (FilePath, [T.Text])
 describeRepo st root = do
   branch <- Git.currentBranch root
   rebase <- Git.rebaseStatus root
-  changed <- Git.reviewFiles (Git.VsRef "HEAD") (Config.cfgUntracked (Types.stConfig st)) root
+  changed <- fmap ChangeSet.csFiles (ChangeSet.changeSet (Types.stConfig st) (Git.VsRef "HEAD") root)
   counted <-
     if null changed || length changed > repoStatusMaxFiles
       then pure Nothing

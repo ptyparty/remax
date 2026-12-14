@@ -723,16 +723,22 @@ generatedFiles source root paths =
   if null paths
     then pure Set.empty
     else do
-      let
-        sourceArgs = case source of
-          FromWorkingTree -> []
-          FromRef tip -> ["--source", T.unpack tip]
-        args = ["-C", root, "check-attr", "-z", "--stdin"] ++ sourceArgs ++ ["linguist-generated"]
-      (code, out, _) <-
-        Process.readProcessWithExitCode "git" args (concatMap (++ "\0") paths)
-      pure $ case code of
-        Exit.ExitSuccess -> Set.fromList (markedGenerated (splitNul out))
-        Exit.ExitFailure _ -> Set.empty
+      atSource <- case source of
+        FromWorkingTree -> pure Nothing
+        FromRef tip -> checkGenerated root ["--source", T.unpack tip] paths
+      case atSource of
+        Just found -> pure found
+        Nothing -> fmap (Maybe.fromMaybe Set.empty) (checkGenerated root [] paths)
+
+checkGenerated :: FilePath -> [String] -> [FilePath] -> IO (Maybe (Set.Set FilePath))
+checkGenerated root sourceArgs paths = do
+  let
+    args = ["-C", root, "check-attr", "-z", "--stdin"] ++ sourceArgs ++ ["linguist-generated"]
+  (code, out, _) <-
+    Process.readProcessWithExitCode "git" args (concatMap (++ "\0") paths)
+  pure $ case code of
+    Exit.ExitSuccess -> Just (Set.fromList (markedGenerated (splitNul out)))
+    Exit.ExitFailure _ -> Nothing
 
 splitNul :: String -> [String]
 splitNul raw =
