@@ -556,14 +556,16 @@ agentView conn root flags =
     case (Map.lookup "--pr" flags, Map.lookup "--ref" flags, Map.lookup "--base" flags) of
       (Just n, _, _) -> do
         k <- maybe (Exit.die ("--pr wants a pull request number, not " ++ n)) pure (GitHub.pullNumber (T.pack n))
-        viewed <- Store.sessionView conn (T.pack root)
+        tab <- Remote.workspaceTab
+        viewed <- Store.sessionView conn (T.pack root) tab
         case viewed >>= Git.modeFromText of
           Just mode@(Git.AtPull pr _) | Git.prNumber pr == k -> pure (plain mode)
           _ -> fmap (plain . GitHub.openedMode) (openPullArg conn root k)
       (Nothing, Just ref, mBase) -> refView root (T.pack ref) (fmap T.pack mBase)
       (Nothing, Nothing, Just base) -> pure (plain (Git.VsRef (T.pack base)))
       (Nothing, Nothing, Nothing) -> do
-        viewed <- Store.sessionView conn (T.pack root)
+        tab <- Remote.workspaceTab
+        viewed <- Store.sessionView conn (T.pack root) tab
         pure (plain (Maybe.fromMaybe (Git.VsRef "HEAD") (viewed >>= Git.modeFromText)))
 
 refView :: FilePath -> T.Text -> Maybe T.Text -> IO AgentView

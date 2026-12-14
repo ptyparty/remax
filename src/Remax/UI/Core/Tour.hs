@@ -22,6 +22,7 @@ import Data.Text qualified as T
 import Database.SQLite.Simple qualified as SQLite
 import Remax.DiffModel qualified as DiffModel
 import Remax.Git qualified as Git
+import Remax.Remote qualified as Remote
 import Remax.Store qualified as Store
 import Remax.UI.Core.Types qualified as Types
 import Remax.UI.Core.Verdict qualified as Verdict
@@ -41,7 +42,9 @@ firstTour conn repo spellings =
       if null steps then firstTour conn repo rest else pure steps
 
 recordView :: SQLite.Connection -> FilePath -> Git.ReviewMode -> IO ()
-recordView conn root mode = Store.recordView conn (T.pack root) (Git.modeToText mode)
+recordView conn root mode = do
+  tab <- Remote.workspaceTab
+  Store.recordView conn (T.pack root) tab (Git.modeToText mode)
 
 installTour :: [Store.TourStep] -> Types.St -> Types.St
 installTour steps st =

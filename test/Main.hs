@@ -345,6 +345,20 @@ retiredReasonName reason =
     WorkStore.LinesAccepted -> "accepted"
     WorkStore.NoteResolved -> "resolved"
 
+exampleEachWorkspaceSeesItsOwnView :: SQLite.Connection -> IO [Check]
+exampleEachWorkspaceSeesItsOwnView conn = do
+  let
+    repo = "/remax-test/views"
+  Store.recordView conn repo "/tabs/1922" "pull 1922"
+  Store.recordView conn repo "/tabs/1924" "pull 1924"
+  first <- Store.sessionView conn repo "/tabs/1922"
+  second <- Store.sessionView conn repo "/tabs/1924"
+  outside <- Store.sessionView conn repo ""
+  pure
+    [ Check "views: each workspace reads the review it opened" (first == Just "pull 1922" && second == Just "pull 1924")
+    , Check "views: outside a workspace, the latest review" (outside == Just "pull 1924")
+    ]
+
 exampleArchivingOffDeletes :: SQLite.Connection -> IO [Check]
 exampleArchivingOffDeletes conn = do
   let
@@ -875,6 +889,7 @@ main = do
             , exampleRetirementLeavesATombstone conn NoteArchive.ArchiveNotes "archive"
             , exampleRetirementLeavesATombstone conn NoteArchive.DeleteNotes "delete"
             , exampleArchivingOffDeletes conn
+            , exampleEachWorkspaceSeesItsOwnView conn
             , exampleLegacyNotesAreRetiredNotDeleted conn
             , exampleRepliedLegacyGroupIsOneNote conn
             , exampleLegacyPartialUnmarkKeepsTheNoteOnItsOtherLines conn

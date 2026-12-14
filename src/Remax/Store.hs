@@ -213,6 +213,14 @@ openStore = do
     \  since TEXT NOT NULL DEFAULT (datetime('now')))"
   SQLite.execute_
     conn
+    "CREATE TABLE IF NOT EXISTS session_view_by_tab (\
+    \  repo TEXT NOT NULL,\
+    \  tab TEXT NOT NULL,\
+    \  mode TEXT NOT NULL,\
+    \  since TEXT NOT NULL DEFAULT (datetime('now')),\
+    \  PRIMARY KEY (repo, tab))"
+  SQLite.execute_
+    conn
     "CREATE TABLE IF NOT EXISTS tour_step (\
     \  repo TEXT NOT NULL,\
     \  subject TEXT NOT NULL,\
@@ -415,20 +423,28 @@ migrate conn = do
     nameExistingGroups conn
   NoteArchive.absorbRetiredRows conn
 
-recordView :: SQLite.Connection -> T.Text -> T.Text -> IO ()
-recordView conn repo mode =
+recordView :: SQLite.Connection -> T.Text -> T.Text -> T.Text -> IO ()
+recordView conn repo tab mode = do
   SQLite.execute
     conn
     "INSERT INTO session_view (repo, mode) VALUES (?, ?)\
     \ ON CONFLICT(repo) DO UPDATE SET mode = excluded.mode, since = datetime('now')"
     (repo, mode)
+  SQLite.execute
+    conn
+    "INSERT INTO session_view_by_tab (repo, tab, mode) VALUES (?, ?, ?)\
+    \ ON CONFLICT(repo, tab) DO UPDATE SET mode = excluded.mode, since = datetime('now')"
+    (repo, tab, mode)
 
-sessionView :: SQLite.Connection -> T.Text -> IO (Maybe T.Text)
-sessionView conn repo = do
-  rows <-
+sessionView :: SQLite.Connection -> T.Text -> T.Text -> IO (Maybe T.Text)
+sessionView conn repo tab = do
+  ours <-
+    SQLite.query conn "SELECT mode FROM session_view_by_tab WHERE repo = ? AND tab = ?" (repo, tab) ::
+      IO [SQLite.Only T.Text]
+  anyone <-
     SQLite.query conn "SELECT mode FROM session_view WHERE repo = ?" (SQLite.Only repo) ::
       IO [SQLite.Only T.Text]
-  pure (Maybe.listToMaybe (map SQLite.fromOnly rows))
+  pure (Maybe.listToMaybe (map SQLite.fromOnly (ours ++ anyone)))
 
 cachedRepoName :: SQLite.Connection -> T.Text -> IO (Maybe T.Text)
 cachedRepoName conn url = do

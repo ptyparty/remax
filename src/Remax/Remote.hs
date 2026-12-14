@@ -8,6 +8,7 @@ module Remax.Remote
   , withListener
   , send
   , replyText
+  , workspaceTab
   ) where
 
 import Control.Concurrent qualified as Concurrent
@@ -55,6 +56,9 @@ replyText reply =
     Held -> "held for the reviewer: they will be asked once they are free"
     Refused why -> why
     NotHere -> "no remax is open on this checkout"
+
+workspaceTab :: IO T.Text
+workspaceTab = maybe "" T.pack <$> Env.lookupEnv "KOMUX_TAB_DIR"
 
 socketDir :: IO FilePath
 socketDir = do
