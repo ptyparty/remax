@@ -13,6 +13,7 @@ import Data.Maybe qualified as Maybe
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Database.SQLite.Simple qualified as SQLite
+import GeneratedTest qualified as GeneratedTest
 import Remax.Conversation qualified as Conv
 import Remax.Feedback qualified as Feedback
 import Remax.Json qualified as Json
@@ -911,8 +912,9 @@ main = do
       SQLite.close conn
       softWrapOk <- SoftWrapTest.run
       screenLinesOk <- ScreenLinesTest.run
+      generatedOk <- GeneratedTest.run root
       let
         failures = [name | Check name ok <- examples, not ok]
       Monad.forM_ failures (putStrLn . ("FAILED: " <>))
-      Monad.unless (all QC.isSuccess results && null failures && softWrapOk && screenLinesOk) Exit.exitFailure
+      Monad.unless (all QC.isSuccess results && null failures && softWrapOk && screenLinesOk && generatedOk) Exit.exitFailure
       putStrLn (show (length examples) ++ " example checks passed")

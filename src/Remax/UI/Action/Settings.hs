@@ -7,6 +7,7 @@ module Remax.UI.Action.Settings
   , showSetting
   , applySet
   , toggleIgnoreWs
+  , toggleGenerated
   , toggleSoftWrap
   , toggleFollow
   , setMode
@@ -46,6 +47,7 @@ settingNames =
   , "note-on-flag"
   , "archive-notes"
   , "ignore-whitespace"
+  , "ignore-generated"
   , "word-diff"
   , "untracked"
   , "settle"
@@ -69,6 +71,9 @@ settingValue cfg key =
       NoteArchive.ArchiveNotes -> "1"
       NoteArchive.DeleteNotes -> "0"
     "ignore-whitespace" -> DiffModel.whitespaceModeToText (Config.cfgWhitespace cfg)
+    "ignore-generated" -> case Config.cfgGenerated cfg of
+      Config.GeneratedLeftOut -> "1"
+      Config.GeneratedReviewed -> "0"
     "word-diff" -> if Config.cfgWordDiff cfg then "1" else "0"
     "untracked" -> if Config.cfgUntracked cfg then "1" else "0"
     "settle" -> if Config.cfgSettle cfg then "1" else "0"
@@ -150,6 +155,10 @@ applySet key val = do
     -- change set is asked for again rather than merely redecorated
     "untracked" ->
       withInt (\n -> cfg {Config.cfgUntracked = n /= 0}) Load.refreshGit
+    "ignore-generated" ->
+      withInt
+        (\n -> cfg {Config.cfgGenerated = if n /= 0 then Config.GeneratedLeftOut else Config.GeneratedReviewed})
+        Load.forceGitRefresh
     "split-threshold" ->
       withInt
         (\n -> cfg {Config.cfgSplit = splitWith (\sc -> sc {DiffModel.splitThreshold = max 1 n})})
@@ -182,6 +191,13 @@ toggleIgnoreWs = do
     DiffModel.WhitespaceMatters -> "1"
     DiffModel.WhitespaceIgnored -> "indent"
     DiffModel.IndentationIgnored -> "0"
+
+toggleGenerated :: Brick.EventM Types.Name Types.St ()
+toggleGenerated = do
+  st <- State.get
+  applySet "ignore-generated" $ case Config.cfgGenerated (Types.stConfig st) of
+    Config.GeneratedLeftOut -> "0"
+    Config.GeneratedReviewed -> "1"
 
 toggleSoftWrap :: Brick.EventM Types.Name Types.St ()
 toggleSoftWrap = do

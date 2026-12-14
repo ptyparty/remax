@@ -128,6 +128,7 @@ executable remax
   main-is: Main.hs
   other-modules:
       Remax.Author
+      Remax.ChangeSet
       Remax.Clipboard
       Remax.CommitMessage
       Remax.Config
@@ -309,6 +310,7 @@ test-suite retire
   main-is: Main.hs
   other-modules:
       Remax.Author
+      Remax.ChangeSet
       Remax.Config
       Remax.Conversation
       Remax.DiffModel
@@ -331,6 +333,7 @@ test-suite retire
       Remax.Emacs
       SoftWrapTest
       ScreenLinesTest
+      GeneratedTest
   hs-source-dirs:
       test
       src

@@ -101,10 +101,9 @@ arriveReporting failed arrival = do
               (branch, headAt) <- Git.subjectPlace (Types.rebaseEffMode rebase mode) target
               Tour.recordView conn target (Types.rebaseEffMode rebase mode)
               tour <- Tour.loadTourFor conn target (Types.rebaseEffMode rebase mode)
-              files <-
-                fmap
-                  (map (Verdict.recountFile verdicts threads (Conv.conversations Conv.emptyRemote own) Map.empty))
-                  (Load.loadAll (Types.stConfig st) (Types.stHls st) (Types.rebaseEffMode rebase mode) target)
+              found <- Load.loadAll (Types.stConfig st) (Types.stHls st) (Types.rebaseEffMode rebase mode) target
+              let
+                files = map (Verdict.recountFile verdicts threads (Conv.conversations Conv.emptyRemote own) Map.empty) (Load.ldFiles found)
               -- the watch manager is shared, so following a second repository
               -- costs watch descriptors rather than another inotify instance
               gitDirs <- Git.gitStateWatchDirs target
@@ -113,7 +112,7 @@ arriveReporting failed arrival = do
               -- and the rest of it in the background, so the first change in a
               -- directory nothing is changed in yet is noticed here too
               Watch.watchTracked (Types.stWatch st) target
-              pure (verdicts, threads, own, groups, rebase, branch, headAt, files, tour, importance)
+              pure (verdicts, threads, own, groups, rebase, branch, headAt, found {Load.ldFiles = files}, tour, importance)
           Jobs.startJob ("opening " <> T.pack (FilePath.takeFileName target)) work $ \outcome ->
             case outcome of
               Left err -> Jobs.jobFailed "opening" err >> failed ("opening " <> T.pack (FilePath.takeFileName target) <> " failed: " <> err)
@@ -143,14 +142,15 @@ arriveAt ::
   , Maybe Git.RebaseStatus
   , Maybe T.Text
   , Maybe (T.Text, T.Text)
-  , [Types.FileView]
+  , Load.Loaded
   , [Store.TourStep]
   , Map.Map T.Text Store.Importance
   ) ->
   Brick.EventM Types.Name Types.St ()
 arriveAt target remembered saved mode passId loaded = do
   let
-    (verdicts, threads, own, groups, rebase, branch, headAt, files, tour, importance) = loaded
+    (verdicts, threads, own, groups, rebase, branch, headAt, found, tour, importance) = loaded
+    files = Load.ldFiles found
   State.modify $ \s ->
     WorkModel.withConversations . Tour.installTour tour $
       s
@@ -162,6 +162,7 @@ arriveAt target remembered saved mode passId loaded = do
         , Types.stHighlighting = Nothing
         , Types.stFindingUses = Nothing
         , Types.stFiles = files
+        , Types.stGeneratedOut = Load.ldGenerated found
         , Types.stVerdicts = verdicts
         , Types.stThreads = threads
         , Types.stWork = own
@@ -301,9 +302,9 @@ repoHunkCount st root
           )
   | otherwise = do
       verdicts <- Store.loadVerdicts (Types.stConn st) (T.pack root)
-      files <- Load.loadAll (Types.stConfig st) (Types.stHls st) (Git.VsRef "HEAD") root
+      found <- Load.loadAll (Types.stConfig st) (Types.stHls st) (Git.VsRef "HEAD") root
       let
-        runs = concatMap Types.fvRuns files
+        runs = concatMap Types.fvRuns (Load.ldFiles found)
       pure (length (filter (not . Verdict.runPending verdicts) runs), length runs)
 
 describeRepo :: Types.St -> FilePath -> IO (FilePath, [T.Text])

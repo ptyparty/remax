@@ -67,6 +67,7 @@ module Remax.Git
   , listFiles
   , listFilesUnder
   , isIgnored
+  , generatedFiles
   , isTracked
   , listRefs
   , childRepos
@@ -716,6 +717,37 @@ isIgnored root path = do
       ["-C", root, "check-ignore", "-q", "--", path]
       ""
   pure (code == Exit.ExitSuccess)
+
+generatedFiles :: FileSource -> FilePath -> [FilePath] -> IO (Set.Set FilePath)
+generatedFiles source root paths =
+  if null paths
+    then pure Set.empty
+    else do
+      let
+        sourceArgs = case source of
+          FromWorkingTree -> []
+          FromRef tip -> ["--source", T.unpack tip]
+        args = ["-C", root, "check-attr", "-z", "--stdin"] ++ sourceArgs ++ ["linguist-generated"]
+      (code, out, _) <-
+        Process.readProcessWithExitCode "git" args (concatMap (++ "\0") paths)
+      pure $ case code of
+        Exit.ExitSuccess -> Set.fromList (markedGenerated (splitNul out))
+        Exit.ExitFailure _ -> Set.empty
+
+splitNul :: String -> [String]
+splitNul raw =
+  case break (== '\0') raw of
+    ("", []) -> []
+    (field, []) -> [field]
+    (field, _ : rest) -> field : splitNul rest
+
+markedGenerated :: [String] -> [FilePath]
+markedGenerated fields =
+  case fields of
+    (path : _ : value : rest)
+      | value `elem` ["set", "true"] -> path : markedGenerated rest
+      | otherwise -> markedGenerated rest
+    _ -> []
 
 -- Short ref names for completion: local branches first, then remotes.
 listRefs :: FilePath -> IO [T.Text]

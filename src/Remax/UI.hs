@@ -302,6 +302,7 @@ initialState startup mode pullMeta root roots story watchMode dirWatch clip alre
     , Types.stReloading = Map.empty
     , Types.stRefreshing = False
     , Types.stLoadedOnce = False
+    , Types.stGeneratedOut = 0
     , Types.stVi = Vi.viIdle
     , Types.stSearchDir = 1
     , Types.stHeldMove = Types.NotHeld

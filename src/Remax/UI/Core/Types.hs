@@ -94,6 +94,7 @@ module Remax.UI.Core.Types
   , clampH
   , safeIdx
   , tshow
+  , generatedNotice
   , showHelp
   , quitKeys
   , promptKeys
@@ -724,6 +725,7 @@ data St = St
   , stReloading :: Map.Map FilePath Bool
   , stRefreshing :: Bool
   , stLoadedOnce :: Bool
+  , stGeneratedOut :: Int
   , stVi :: Vi.ViKeys -- a half-typed vi command: count, operator, what it awaits
   , stSearchDir :: Int -- which way / (or vi's ?) last searched: 1 or -1
   , stHeldMove :: HeldMove -- hold the post-mark move until the note popup closes
@@ -919,6 +921,13 @@ safeIdx xs i =
 
 tshow :: Show a => a -> T.Text
 tshow = T.pack . show
+
+generatedNotice :: St -> Maybe T.Text
+generatedNotice st =
+  case stGeneratedOut st of
+    0 -> Nothing
+    1 -> Just "1 generated file left out"
+    n -> Just (tshow n <> " generated files left out")
 
 -- The app ----------------------------------------------------------------------
 

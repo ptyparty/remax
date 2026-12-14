@@ -244,7 +244,7 @@ Normal mode:
 | `u` | undo |
 | `y` | yank the selection (or cursor cell) — line-wise for `x` selections; the yank slot is session-wide, so paste works across files (and the note popup), and it goes to the **system clipboard** too |
 | `p` / `P` | paste after / before: whole lines below/above for a line-wise yank, after/at the cursor otherwise; the paste is selected. Pastes the **system clipboard** when it holds something copied outside the session, the yank slot otherwise |
-| `Space` | menu (helix-style infobox): `⏎` accept, `!` flag, `q` question, `x` select the hunk (all four also live on their own keys here, and are the *only* way to reach them in the vi keymap), `f` file picker, `b` open files, `t` project tree, `e` `$EDITOR` here, `p` walk filter (pending / unresolved / all), `I` importance filter (critical / high+ / middle+ / any), `w` cycle ignore-whitespace (off, all, indentation only), `u` resolve or unresolve the thread, or resolve the note here, `U` unmark: take the verdicts off the selection (or the cursor's line), `h` make the hunk under the cursor the current one, `a` bounce to the alternate file (the one before the last file jump, hunk restored), `/` project-wide search, `m` the hunks that mention the name here, `c` full message of the commit under review, `i` [recent feedback](#recent-feedback) |
+| `Space` | menu (helix-style infobox): `⏎` accept, `!` flag, `q` question, `x` select the hunk (all four also live on their own keys here, and are the *only* way to reach them in the vi keymap), `f` file picker, `b` open files, `t` project tree, `e` `$EDITOR` here, `p` walk filter (pending / unresolved / all), `I` importance filter (critical / high+ / middle+ / any), `w` cycle ignore-whitespace (off, all, indentation only), `G` leave out or review generated files, `u` resolve or unresolve the thread, or resolve the note here, `U` unmark: take the verdicts off the selection (or the cursor's line), `h` make the hunk under the cursor the current one, `a` bounce to the alternate file (the one before the last file jump, hunk restored), `/` project-wide search, `m` the hunks that mention the name here, `c` full message of the commit under review, `i` [recent feedback](#recent-feedback) |
 | `.` | repeat the last insert session (the entering command plus what was typed), helix-style — `c`-fix-`Esc` then `.` applies the same change at the cursor |
 | `Enter` | **accept the selection as reviewed** — a selection is required, so what you accept is always visibly highlighted (`X Enter` for the hunk you're looking at). Landing on a hunk selects its first line still needing attention, and accepting a single line selects the hunk's next line without a verdict, so repeated `Enter` walks a hunk line by line. Completing a hunk jumps to the next pending one |
 | `Shift-Enter` | **accept the whole hunk**, as `X Enter` does, in every keymap. Most terminals send the same byte for `Shift-Enter` as for `Enter`; remax reads the kitty and `modifyOtherKeys` forms when the terminal sends them, and `Alt-Enter` always works |
@@ -924,6 +924,7 @@ keys = helix          # helix | vi | emacs
 scrolloff = 5         # rows kept visible around the cursor
 note-on-flag = 1      # ! and ? open the note popup immediately
 ignore-whitespace = 0 # 1 ignores all whitespace changes; indent ignores only indentation
+ignore-generated = 1  # 0 reviews files .gitattributes marks linguist-generated
 settle = 1            # accepted lines glow green for a moment as they clear
 tray = 1              # the tray starts open; Tab still toggles it
 split-threshold = 20  # hunks at or under this never split
@@ -963,7 +964,15 @@ repository root (one pattern per line, `#` comments) keeps files out of
 the change set entirely: a path prefix matched by component (`gen`
 covers `gen/a.txt`, not `generated.hs`) or a `*suffix` form
 (`*.min.js`). Check it in — generated trees are a team-wide fact.
-Ignored files can still be `:open`ed. A file git does not track yet is
+Ignored files can still be `:open`ed. Files that `.gitattributes` marks
+`linguist-generated`, the ones GitHub collapses in a pull request, are
+left out the same way, and the header says how many, such as
+`12 generated files left out`. The attributes come from the commit under
+review when reviewing a ref or a pull request, and from the working tree
+otherwise. `Space G` (or `:set ignore-generated 0`) brings them back
+without a restart, for when a regenerated client needs checking against
+its spec; `remax hunks` follows the same setting, so an agent sees what
+the reviewer sees. A file git does not track yet is
 part of the review as soon as it is written, reviewed as a pure addition
 — `:set untracked 0` leaves them out for a repository full of stray
 files. `:open` of a path belonging to another checkout this session knows

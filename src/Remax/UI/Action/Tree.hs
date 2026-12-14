@@ -25,6 +25,7 @@ import Data.Maybe qualified as Maybe
 import Data.Ord qualified as Ord
 import Data.Set qualified as Set
 import Data.Text qualified as T
+import Remax.ChangeSet qualified as ChangeSet
 import Remax.Config qualified as Config
 import Remax.DiffModel qualified as DiffModel
 import Remax.Git qualified as Git
@@ -43,9 +44,10 @@ openTree = openTreeIn Types.TreeHierarchy
 openFileFinder :: Brick.EventM Types.Name Types.St ()
 openFileFinder = openTreeIn Types.TreeFlat
 
--- What the dialog lists, under whatever scope the session is in. Two
--- exclusions hide a file: git's own, and .remaxignore's — and showing
--- everything means dropping both, since a reader asking for the ignored
+-- What the dialog lists, under whatever scope the session is in. Three
+-- exclusions hide a file: git's own, .remaxignore's, and the files
+-- .gitattributes marks generated — and showing everything means dropping
+-- all of them, since a reader asking for the ignored
 -- files does not care which list did the ignoring.
 treeSources :: Types.St -> IO ([FilePath], Map.Map FilePath Git.PathStat)
 treeSources st = do
@@ -55,10 +57,18 @@ treeSources st = do
   ignores <- Config.loadIgnores root
   files <- Git.listFiles scope root
   stats <- Git.pathStats (Types.effectiveMode st) root
+  generated <- case scope of
+    Git.AllFiles -> pure Set.empty
+    Git.VisibleFiles ->
+      ChangeSet.generatedIn
+        (Types.stConfig st)
+        (Types.effectiveMode st)
+        root
+        (Set.toList (Set.fromList (files ++ Map.keys stats)))
   let
     hide path = case scope of
       Git.AllFiles -> False
-      Git.VisibleFiles -> Config.ignoredPath ignores path
+      Git.VisibleFiles -> Config.ignoredPath ignores path || Set.member path generated
   pure
     ( filter (not . hide) files
     , Map.filterWithKey (\p _ -> not (hide p)) stats

@@ -301,6 +301,7 @@ spaceMenuEntries =
   , ("p", "walk filter: pending / unresolved / all", VerdictAction.cycleWalkFilter)
   , ("I", "importance filter: critical / high+ / middle+ / any", VerdictAction.cycleImportanceFloor)
   , ("w", "whitespace: counts / ignored / indentation ignored", Settings.toggleIgnoreWs)
+  , ("G", "generated files: left out / reviewed", Settings.toggleGenerated)
   , ("W", "toggle soft wrap", Settings.toggleSoftWrap)
   , ("u", "resolve or unresolve the thread, or resolve the note here", resolveOrUnnote)
   , ("U", "unmark: take the verdicts off the selection", VerdictAction.clearVerdictBySelection)

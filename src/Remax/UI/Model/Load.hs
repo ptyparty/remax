@@ -2,7 +2,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 module Remax.UI.Model.Load
-  ( loadAll
+  ( Loaded (..)
+  , loadAll
   , rebuildFV
   , patchLine
   , ensureCurrentHighlighted
@@ -31,6 +32,7 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import Data.Time.Clock qualified as Clock
 import GHC.Clock qualified as GHCClock
+import Remax.ChangeSet qualified as ChangeSet
 import Remax.Config qualified as Config
 import Remax.DiffModel qualified as DiffModel
 import Remax.Git qualified as Git
@@ -52,15 +54,17 @@ import System.FilePath ((</>))
 import System.FilePath qualified as FilePath
 import System.Timeout qualified as Timeout
 
-loadAll :: Config.Config -> TS.HighlighterTable -> Git.ReviewMode -> FilePath -> IO [Types.FileView]
+data Loaded = Loaded
+  { ldFiles :: [Types.FileView]
+  , ldGenerated :: Int
+  }
+
+loadAll :: Config.Config -> TS.HighlighterTable -> Git.ReviewMode -> FilePath -> IO Loaded
 loadAll cfg hls mode root = do
-  ignores <- Config.loadIgnores root
-  names <-
-    fmap
-      (filter (not . Config.ignoredPath ignores))
-      (Git.reviewFiles mode (Config.cfgUntracked cfg) root)
+  changed <- ChangeSet.changeSet cfg mode root
   renames <- Git.renamesFor mode root
-  Maybe.catMaybes <$> Jobs.forMaybeBounded (loadOne cfg hls renames mode root) names
+  files <- Maybe.catMaybes <$> Jobs.forMaybeBounded (loadOne cfg hls renames mode root) (ChangeSet.csFiles changed)
+  pure Loaded {ldFiles = files, ldGenerated = ChangeSet.csGenerated changed}
 
 loadOne ::
   Config.Config ->
@@ -560,6 +564,7 @@ data Refresh = Refresh
   , rfHead :: Maybe (T.Text, T.Text)
   , rfBaseAt :: Maybe T.Text
   , rfLocal :: Maybe Git.PullLocal
+  , rfGenerated :: Int
   , rfResults :: [Refreshed]
   }
 
@@ -612,14 +617,12 @@ refreshWork st = do
       pure $ case got of
         Left e -> let _ = (e :: Exception.IOException) in Dropped
         Right r -> r
-  ignores <- Config.loadIgnores root
-  names <-
-    fmap
-      (filter (not . Config.ignoredPath ignores))
-      (Git.reviewFiles mode (Config.cfgUntracked (Types.stConfig st)) root)
+  changed <- ChangeSet.changeSet (Types.stConfig st) mode root
+  let
+    names = ChangeSet.csFiles changed
   refreshed <- Jobs.forBounded 8 guarded names
   extras <- Monad.forM (filter (`notElem` names) (Set.toList (Types.stOpened st))) (refreshOpened st mode existing)
-  pure (Refresh modeNow notice rebaseNow branchNow headNow baseAt local (refreshed ++ extras))
+  pure (Refresh modeNow notice rebaseNow branchNow headNow baseAt local (ChangeSet.csGenerated changed) (refreshed ++ extras))
 
 editModeNow :: FilePath -> Git.ReviewMode -> IO (Git.ReviewMode, Maybe T.Text)
 editModeNow root mode =
@@ -743,6 +746,7 @@ installRefreshed before refresh = do
       , Types.stHead = rfHead refresh
       , Types.stBaseAt = rfBaseAt refresh
       , Types.stPullLocal = rfLocal refresh
+      , Types.stGeneratedOut = rfGenerated refresh
       }
   latest <- State.get
   let
@@ -883,7 +887,12 @@ applyChangeSet remaining = do
           , Types.stLoadedOnce = True
           , Types.stMsg =
               if firstLoad && Types.stWatchMode latest == Types.NativeWatch
-                then Types.tshow pendingCount <> " of " <> Types.tshow totalCount <> " hunks pending"
+                then
+                  Types.tshow pendingCount
+                    <> " of "
+                    <> Types.tshow totalCount
+                    <> " hunks pending"
+                    <> maybe "" (" \183 " <>) (Types.generatedNotice latest)
                 else
                   if Types.stMsg latest == emptyNotice
                     then " "

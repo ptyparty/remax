@@ -9,6 +9,7 @@ module Remax.Config
   ( Config (..)
   , KeyMode (..)
   , TrayStart (..)
+  , GeneratedFiles (..)
   , ThemeChoice (..)
   , themeChoiceFromText
   , themeChoiceToText
@@ -68,6 +69,7 @@ data Config = Config
   , cfgScrolloff :: Int
   , cfgNoteOnFlag :: Bool -- ! and ? open the note popup immediately
   , cfgWhitespace :: DiffModel.WhitespaceMode -- compare lines with their whitespace, or only their indentation, removed
+  , cfgGenerated :: GeneratedFiles
   , cfgWordDiff :: Bool -- mark the words that differ within a changed line (on)
   , cfgUntracked :: Bool -- show files git does not track yet (on)
   , cfgSettle :: Bool -- accepted lines glow briefly as their wash clears (on)
@@ -87,6 +89,9 @@ data ThemeChoice
 data TrayStart = TrayOpen | TrayClosed
   deriving (Eq)
 
+data GeneratedFiles = GeneratedLeftOut | GeneratedReviewed
+  deriving (Eq)
+
 defaultConfig :: Config
 defaultConfig =
   Config
@@ -94,6 +99,7 @@ defaultConfig =
     , cfgScrolloff = 5
     , cfgNoteOnFlag = True
     , cfgWhitespace = DiffModel.WhitespaceMatters
+    , cfgGenerated = GeneratedLeftOut
     , cfgWordDiff = True
     , cfgUntracked = True
     , cfgSettle = True
@@ -213,6 +219,7 @@ fromEntries entries =
       , cfgScrolloff = max 0 (getInt "scrolloff" (cfgScrolloff base))
       , cfgNoteOnFlag = getInt "note-on-flag" (1 :: Int) /= 0
       , cfgWhitespace = Maybe.fromMaybe (cfgWhitespace base) (DiffModel.whitespaceModeFromText =<< lookup "ignore-whitespace" entries)
+      , cfgGenerated = if getInt "ignore-generated" (1 :: Int) /= 0 then GeneratedLeftOut else GeneratedReviewed
       , cfgWordDiff = getInt "word-diff" (1 :: Int) /= 0
       , cfgUntracked = getInt "untracked" (1 :: Int) /= 0
       , cfgSettle = getInt "settle" (1 :: Int) /= 0

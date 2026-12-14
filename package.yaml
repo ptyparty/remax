@@ -148,6 +148,7 @@ tests:
           - -fplugin-opt "Henforcer:-c./henforcer.toml"
     other-modules:
       - Remax.Author
+      - Remax.ChangeSet
       - Remax.Config
       - Remax.Conversation
       - Remax.DiffModel
@@ -170,6 +171,7 @@ tests:
       - Remax.Emacs
       - SoftWrapTest
       - ScreenLinesTest
+      - GeneratedTest
     dependencies:
       - array
       - base >= 4.17 && < 5

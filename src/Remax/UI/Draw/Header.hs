@@ -184,11 +184,17 @@ headerBar st place =
         [ Brick.withAttr Attrs.headerFileAttr (Brick.txt (" " <> Types.titleCrumb st))
         , Brick.withAttr Attrs.headerAttr (Brick.txt " \183")
         ]
-    trailing = filter (not . T.null . fst) (fileSegs st ++ [rebaseSeg st, watchSeg st, busySeg st])
+    trailing = filter (not . T.null . fst) (fileSegs st ++ [generatedSeg st, rebaseSeg st, watchSeg st, busySeg st])
     shown = List.intersperse (Brick.withAttr Attrs.headerAttr (Brick.txt " \183 ")) (map snd trailing)
   in
     Brick.withDefAttr Attrs.headerAttr $
       Brick.hBox (lead ++ [place, Brick.txt "  ", Brick.hBox shown, Brick.txt " "])
+
+generatedSeg :: Types.St -> (T.Text, Brick.Widget Types.Name)
+generatedSeg st =
+  case Types.generatedNotice st of
+    Nothing -> ("", Brick.emptyWidget)
+    Just notice -> seg Attrs.hintAttr notice
 
 rebaseSeg :: Types.St -> (T.Text, Brick.Widget Types.Name)
 rebaseSeg st =

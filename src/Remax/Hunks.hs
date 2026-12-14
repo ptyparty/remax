@@ -11,6 +11,7 @@ import Data.List qualified as List
 import Data.Maybe qualified as Maybe
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
+import Remax.ChangeSet qualified as ChangeSet
 import Remax.Config qualified as Config
 import Remax.DiffModel qualified as DiffModel
 import Remax.Git qualified as Git
@@ -30,13 +31,9 @@ data Hunk = Hunk
 
 changeSetHunks :: Config.Config -> Git.ReviewMode -> FilePath -> IO [Hunk]
 changeSetHunks cfg mode root = do
-  ignores <- Config.loadIgnores root
-  names <-
-    fmap
-      (filter (not . Config.ignoredPath ignores))
-      (Git.reviewFiles mode (Config.cfgUntracked cfg) root)
+  changed <- ChangeSet.changeSet cfg mode root
   renames <- Git.renamesFor mode root
-  fmap concat (mapM (fileHunks cfg renames mode root) names)
+  fmap concat (mapM (fileHunks cfg renames mode root) (ChangeSet.csFiles changed))
 
 fileHunks :: Config.Config -> Git.Renames -> Git.ReviewMode -> FilePath -> FilePath -> IO [Hunk]
 fileHunks cfg renames mode root path = do
