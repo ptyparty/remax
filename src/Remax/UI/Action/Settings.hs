@@ -68,7 +68,7 @@ settingValue cfg key =
     "archive-notes" -> case Config.cfgNoteRetention cfg of
       NoteArchive.ArchiveNotes -> "1"
       NoteArchive.DeleteNotes -> "0"
-    "ignore-whitespace" -> if Config.cfgIgnoreWs cfg then "1" else "0"
+    "ignore-whitespace" -> DiffModel.whitespaceModeToText (Config.cfgWhitespace cfg)
     "word-diff" -> if Config.cfgWordDiff cfg then "1" else "0"
     "untracked" -> if Config.cfgUntracked cfg then "1" else "0"
     "settle" -> if Config.cfgSettle cfg then "1" else "0"
@@ -129,7 +129,9 @@ applySet key val = do
         (pure ())
     -- both change what the diff says, so every file is decorated again
     "ignore-whitespace" ->
-      withInt (\n -> cfg {Config.cfgIgnoreWs = n /= 0}) Load.rebuildAllFiles
+      case DiffModel.whitespaceModeFromText val of
+        Just mode -> finish cfg {Config.cfgWhitespace = mode} Load.rebuildAllFiles
+        Nothing -> Types.setMsg "ignore-whitespace = 0 | 1 | indent"
     "word-diff" ->
       withInt (\n -> cfg {Config.cfgWordDiff = n /= 0}) (pure ())
     "settle" ->
@@ -176,7 +178,10 @@ applyTheme choice = do
 toggleIgnoreWs :: Brick.EventM Types.Name Types.St ()
 toggleIgnoreWs = do
   st <- State.get
-  applySet "ignore-whitespace" (if Config.cfgIgnoreWs (Types.stConfig st) then "0" else "1")
+  applySet "ignore-whitespace" $ case Config.cfgWhitespace (Types.stConfig st) of
+    DiffModel.WhitespaceMatters -> "1"
+    DiffModel.WhitespaceIgnored -> "indent"
+    DiffModel.IndentationIgnored -> "0"
 
 toggleSoftWrap :: Brick.EventM Types.Name Types.St ()
 toggleSoftWrap = do

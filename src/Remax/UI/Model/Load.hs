@@ -163,7 +163,7 @@ rebuildFV :: Config.Config -> T.Text -> Types.FileView -> IO (Types.FileView, Bo
 rebuildFV cfg repo fv = do
   let
     sc = Config.cfgSplit cfg
-    ws = if Config.cfgIgnoreWs cfg then DiffModel.WhitespaceIgnored else DiffModel.WhitespaceMatters
+    ws = Config.cfgWhitespace cfg
   let
     newLs = View.newSideLines fv
   toks <-
@@ -255,7 +255,7 @@ emphFor cfg rows =
   if Config.cfgWordDiff cfg
     then
       WordDiff.intralineSpans
-        (if Config.cfgIgnoreWs cfg then DiffModel.WhitespaceIgnored else DiffModel.WhitespaceMatters)
+        (Config.cfgWhitespace cfg)
         rows
     else map (const []) rows
 

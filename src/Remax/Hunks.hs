@@ -45,7 +45,7 @@ fileHunks cfg renames mode root path = do
     Nothing -> []
     Just (base, new) ->
       let
-        ws = if Config.cfgIgnoreWs cfg then DiffModel.WhitespaceIgnored else DiffModel.WhitespaceMatters
+        ws = Config.cfgWhitespace cfg
         rows = DiffModel.diffRows ws base new
         (_, runs) =
           DiffModel.assemble (Config.cfgSplit cfg) (T.pack root) (T.pack path) rows (Highlight.plainLines new)

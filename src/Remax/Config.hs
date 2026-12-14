@@ -67,7 +67,7 @@ data Config = Config
   { cfgKeys :: KeyMode
   , cfgScrolloff :: Int
   , cfgNoteOnFlag :: Bool -- ! and ? open the note popup immediately
-  , cfgIgnoreWs :: Bool -- compare lines with their whitespace removed
+  , cfgWhitespace :: DiffModel.WhitespaceMode -- compare lines with their whitespace, or only their indentation, removed
   , cfgWordDiff :: Bool -- mark the words that differ within a changed line (on)
   , cfgUntracked :: Bool -- show files git does not track yet (on)
   , cfgSettle :: Bool -- accepted lines glow briefly as their wash clears (on)
@@ -93,7 +93,7 @@ defaultConfig =
     { cfgKeys = KeysHelix
     , cfgScrolloff = 5
     , cfgNoteOnFlag = True
-    , cfgIgnoreWs = False
+    , cfgWhitespace = DiffModel.WhitespaceMatters
     , cfgWordDiff = True
     , cfgUntracked = True
     , cfgSettle = True
@@ -212,7 +212,7 @@ fromEntries entries =
       { cfgKeys = keyModeFromText (maybe "" id (lookup "keys" entries))
       , cfgScrolloff = max 0 (getInt "scrolloff" (cfgScrolloff base))
       , cfgNoteOnFlag = getInt "note-on-flag" (1 :: Int) /= 0
-      , cfgIgnoreWs = getInt "ignore-whitespace" (0 :: Int) /= 0
+      , cfgWhitespace = Maybe.fromMaybe (cfgWhitespace base) (DiffModel.whitespaceModeFromText =<< lookup "ignore-whitespace" entries)
       , cfgWordDiff = getInt "word-diff" (1 :: Int) /= 0
       , cfgUntracked = getInt "untracked" (1 :: Int) /= 0
       , cfgSettle = getInt "settle" (1 :: Int) /= 0

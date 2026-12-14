@@ -88,6 +88,8 @@ wordMatch mode oldLine newLine =
       DiffModel.WhitespaceMatters -> wordTokens line
       DiffModel.WhitespaceIgnored ->
         filter (not . T.all Char.isSpace . snd) (wordTokens line)
+      DiffModel.IndentationIgnored ->
+        dropWhile (T.all Char.isSpace . snd) (wordTokens line)
     olds = tokensOf oldLine
     news = tokensOf newLine
     grouped = Diff.getGroupedDiff (map snd olds) (map snd news)
