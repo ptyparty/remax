@@ -621,7 +621,7 @@ pullPickerRows st pulls =
       , (if GitHub.rowDraft p then "draft " else "") <> GitHub.rowTitle p
       , PullAction.shortAge (GitHub.rowAgeSeconds p)
       , checksGlyph (GitHub.rowChecks p)
-      , reviewWord (GitHub.rowReview p) <> (if openNumber == Just (GitHub.rowNumber p) then "  \8592 open" else "")
+      , reviewWord (GitHub.rowReview p) <> othersWord (GitHub.rowOthers p) <> (if openNumber == Just (GitHub.rowNumber p) then "  \8592 open" else "")
       ]
     header = ["#", "author", "title", "age", "ci", "review"]
     cells = map cellsFor pulls
@@ -646,6 +646,13 @@ reviewWord review =
     GitHub.Approved -> "\10003 approved"
     GitHub.ChangesRequested -> "changes requested"
     GitHub.ReviewRequested -> "requested"
+
+othersWord :: GitHub.OthersReview -> T.Text
+othersWord others =
+  case others of
+    GitHub.OthersNone -> ""
+    GitHub.OthersApproved logins -> " \183 \10003 " <> T.intercalate ", " logins
+    GitHub.OthersChangesRequested logins -> " \183 changes: " <> T.intercalate ", " logins
 
 openWorktreePicker :: Types.EditEntry -> [FilePath] -> FilePath -> Brick.EventM Types.Name Types.St ()
 openWorktreePicker entry existing defaultPath = do

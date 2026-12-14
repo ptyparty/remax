@@ -16,6 +16,7 @@ module Remax.GitHub
   , Checks (..)
   , checksText
   , ReviewState (..)
+  , OthersReview (..)
   , PullRow (..)
   , listPulls
   , PullState (..)
@@ -540,6 +541,12 @@ data ReviewState
   | ReviewRequested
   deriving (Eq, Show)
 
+data OthersReview
+  = OthersNone
+  | OthersApproved [T.Text]
+  | OthersChangesRequested [T.Text]
+  deriving (Eq, Show)
+
 data PullRow = PullRow
   { rowNumber :: Int
   , rowAuthor :: T.Text
@@ -548,6 +555,7 @@ data PullRow = PullRow
   , rowDraft :: Bool
   , rowChecks :: Checks
   , rowReview :: ReviewState
+  , rowOthers :: OthersReview
   }
   deriving (Eq, Show)
 
@@ -586,15 +594,15 @@ pullRow viewer cells =
       n <- Git.readCount numText
       age <- Git.readCount ageText
       let
-        mine =
-          Maybe.listToMaybe
-            [ state
-            | entry <- T.splitOn "," reviews
-            , let
-                (login, rest) = T.breakOn ":" entry
-                state = T.drop 1 rest
-            , login == viewer
-            ]
+        entries = Maybe.mapMaybe reviewEntry (T.splitOn "," reviews)
+        mine = Maybe.listToMaybe (map snd (filter ((== viewer) . fst) entries))
+        others = filter (\(login, _) -> login /= viewer && login /= author && not (isBotLogin login)) entries
+        approvers = map fst (filter ((== "APPROVED") . snd) others)
+        changers = map fst (filter ((== "CHANGES_REQUESTED") . snd) others)
+        othersReview
+          | not (null changers) = OthersChangesRequested changers
+          | not (null approvers) = OthersApproved approvers
+          | otherwise = OthersNone
         review = case mine of
           Just "APPROVED" -> Approved
           Just "CHANGES_REQUESTED" -> ChangesRequested
@@ -611,8 +619,20 @@ pullRow viewer cells =
           , rowDraft = draftText == "true"
           , rowChecks = checksFromText checks
           , rowReview = review
+          , rowOthers = othersReview
           }
     _ -> Nothing
+
+reviewEntry :: T.Text -> Maybe (T.Text, T.Text)
+reviewEntry entry =
+  let
+    (login, rest) = T.breakOn ":" entry
+  in
+    if T.null login || T.null rest then Nothing else Just (login, T.drop 1 rest)
+
+isBotLogin :: T.Text -> Bool
+isBotLogin login =
+  "[bot]" `T.isSuffixOf` login || "copilot" `T.isPrefixOf` T.toLower login || login == "github-actions"
 
 unescapeTsv :: T.Text -> T.Text
 unescapeTsv = T.replace "\t" " " . T.replace "\n" " " . T.replace "\r" "" . tsvField
