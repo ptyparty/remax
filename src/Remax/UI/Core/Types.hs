@@ -726,6 +726,7 @@ data St = St
   , stRefreshing :: Bool
   , stLoadedOnce :: Bool
   , stGeneratedOut :: Int
+  , stListenerNotice :: Maybe T.Text
   , stVi :: Vi.ViKeys -- a half-typed vi command: count, operator, what it awaits
   , stSearchDir :: Int -- which way / (or vi's ?) last searched: 1 or -1
   , stHeldMove :: HeldMove -- hold the post-mark move until the note popup closes

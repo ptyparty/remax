@@ -226,6 +226,7 @@ executable remax
       Remax.UI.Model.Tray
       Remax.UI.Model.Watch
       Remax.UI.Model.Work
+      Remax.UnixSocket
       Remax.Vi
       Remax.WorkStore
       Remax.Zipper
@@ -324,6 +325,10 @@ test-suite retire
       Remax.NoteArchive
       Remax.NoteExport
       Remax.RemoteCache
+      Remax.Remote
+      Remax.Context
+      Remax.Komux
+      Remax.UnixSocket
       Remax.Store
       Remax.WorkStore
       Remax.SoftWrap
@@ -334,6 +339,7 @@ test-suite retire
       SoftWrapTest
       ScreenLinesTest
       GeneratedTest
+      UnixSocketTest
   hs-source-dirs:
       test
       src

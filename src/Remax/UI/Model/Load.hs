@@ -870,7 +870,7 @@ applyChangeSet remaining = do
             Types.stMsg =
               if (wasEmpty && not firstLoad) || (firstLoad && Types.stWatchMode latest == Types.PollingWatch)
                 then Types.stMsg latest
-                else emptyNotice
+                else idleNotice latest
           }
     else do
       let
@@ -893,8 +893,9 @@ applyChangeSet remaining = do
                     <> Types.tshow totalCount
                     <> " hunks pending"
                     <> maybe "" (" \183 " <>) (Types.generatedNotice latest)
+                    <> listenerSuffix latest
                 else
-                  if Types.stMsg latest == emptyNotice
+                  if Types.stMsg latest == idleNotice latest
                     then " "
                     else Types.stMsg latest
           }
@@ -904,8 +905,11 @@ applyChangeSet remaining = do
           Just (f, h) -> Nav.parkAnchor f h
           Nothing -> Nav.parkAnchor 0 0
 
-emptyNotice :: T.Text
-emptyNotice = "change set is empty — watching for changes"
+idleNotice :: Types.St -> T.Text
+idleNotice st = "change set is empty — watching for changes" <> listenerSuffix st
+
+listenerSuffix :: Types.St -> T.Text
+listenerSuffix st = maybe "" (" \183 " <>) (Types.stListenerNotice st)
 
 -- The : command line ----------------------------------------------------------
 

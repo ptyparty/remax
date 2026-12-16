@@ -20,7 +20,6 @@ import Data.Maybe qualified as Maybe
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Text.IO qualified as TIO
-import Network.Socket qualified as Socket
 import Network.Socket.ByteString qualified as SocketBS
 import System.Environment qualified as Env
 import System.Posix.Process qualified as Posix
@@ -29,6 +28,7 @@ import Text.Read qualified as Read
 
 import Remax.Context qualified as Context
 import Remax.Json qualified as Json
+import Remax.UnixSocket qualified as UnixSocket
 
 newtype PaneId = PaneId {paneIdToInt :: Int}
   deriving (Eq)
@@ -179,22 +179,20 @@ request socketPath method params =
         )
   in
     do
-      got <- Exception.try (Timeout.timeout answerTimeoutUs (exchange socketPath line)) :: IO (Either Exception.IOException (Maybe T.Text))
-      pure $ case got of
-        Left _ -> Unreachable
-        Right Nothing -> Unanswered
-        Right (Just answer) -> maybe Garbled Answered (Json.decode answer)
+      case UnixSocket.socketPath socketPath of
+        Left _ -> pure Unreachable
+        Right socket -> do
+          got <- Exception.try (Timeout.timeout answerTimeoutUs (exchange socket line)) :: IO (Either Exception.IOException (Maybe T.Text))
+          pure $ case got of
+            Left _ -> Unreachable
+            Right Nothing -> Unanswered
+            Right (Just answer) -> maybe Garbled Answered (Json.decode answer)
 
 answerTimeoutUs :: Int
 answerTimeoutUs = 5000000
 
-exchange :: FilePath -> T.Text -> IO T.Text
-exchange socketPath line =
-  Exception.bracket
-    (Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol)
-    Socket.close
-    ( \sock -> do
-        Socket.connect sock (Socket.SockAddrUnix socketPath)
-        SocketBS.sendAll sock (TE.encodeUtf8 (line <> "\n"))
-        Context.receiveLine sock
-    )
+exchange :: UnixSocket.SocketPath -> T.Text -> IO T.Text
+exchange socket line =
+  UnixSocket.withConnection socket $ \sock -> do
+    SocketBS.sendAll sock (TE.encodeUtf8 (line <> "\n"))
+    Context.receiveLine sock

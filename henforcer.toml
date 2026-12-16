@@ -435,6 +435,12 @@ qualified = { qualifiedPost = true }
 alias = "GeneratedTest"
 
 [[forAnyModule.allowedQualifications]]
+module = "UnixSocketTest"
+[[forAnyModule.allowedQualifications.importScheme]]
+qualified = { qualifiedPost = true }
+alias = "UnixSocketTest"
+
+[[forAnyModule.allowedQualifications]]
 module = "Remax.ChangeSet"
 [[forAnyModule.allowedQualifications.importScheme]]
 qualified = { qualifiedPost = true }
@@ -922,6 +928,18 @@ module = "Remax.Context"
 [[forAnyModule.allowedQualifications.importScheme]]
 qualified = { qualifiedPost = true }
 alias = "Context"
+
+[[forAnyModule.allowedQualifications]]
+module = "Remax.UnixSocket"
+[[forAnyModule.allowedQualifications.importScheme]]
+qualified = { qualifiedPost = true }
+alias = "UnixSocket"
+
+[[forAnyModule.allowedQualifications]]
+module = "System.Info"
+[[forAnyModule.allowedQualifications.importScheme]]
+qualified = { qualifiedPost = true }
+alias = "SystemInfo"
 
 [[forAnyModule.allowedQualifications]]
 module = "Remax.UI.Action.Context"

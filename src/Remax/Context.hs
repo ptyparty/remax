@@ -11,7 +11,6 @@ module Remax.Context
   , removeQuietly
   ) where
 
-import Control.Concurrent qualified as Concurrent
 import Control.Exception qualified as Exception
 import Control.Monad qualified as Monad
 import Data.ByteString qualified as BS
@@ -24,10 +23,10 @@ import Data.Word qualified as DataWord
 import Network.Socket qualified as Socket
 import Network.Socket.ByteString qualified as SocketBS
 import Remax.Json qualified as Json
+import Remax.UnixSocket qualified as UnixSocket
 import System.Directory qualified as Directory
 import System.Environment qualified as Env
 import System.FilePath ((</>))
-import System.FilePath qualified as FilePath
 
 data Attachment = Attachment
   { attachmentLabel :: T.Text
@@ -56,8 +55,8 @@ data Handlers = Handlers
 
 data Request = AskContext | AskKeys
 
-socketPath :: IO (Maybe FilePath)
-socketPath = do
+contextPath :: IO (Maybe FilePath)
+contextPath = do
   tab <- Env.lookupEnv "KOMUX_TAB_DIR"
   pane <- Env.lookupEnv "KOMUX_PANE_ID"
   pure $ case (tab, pane) of
@@ -68,35 +67,12 @@ socketPath = do
           Just (dir </> "context" </> (paneId <> ".sock"))
     _ -> Nothing
 
-withListener :: Handlers -> IO a -> IO a
+withListener :: Handlers -> (UnixSocket.Listener -> IO a) -> IO a
 withListener handlers action = do
-  found <- socketPath
+  found <- contextPath
   case found of
-    Nothing -> action
-    Just path -> do
-      Directory.createDirectoryIfMissing True (FilePath.takeDirectory path)
-      removeQuietly path
-      opened <- Exception.try (bindAt path) :: IO (Either Exception.IOException Socket.Socket)
-      case opened of
-        Left _ -> action
-        Right sock ->
-          Exception.bracket
-            (Concurrent.forkIO (acceptLoop sock handlers))
-            (\loop -> Concurrent.killThread loop >> Socket.close sock >> removeQuietly path)
-            (const action)
-
-bindAt :: FilePath -> IO Socket.Socket
-bindAt path = do
-  sock <- Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol
-  Socket.bind sock (Socket.SockAddrUnix path)
-  Socket.listen sock 4
-  pure sock
-
-acceptLoop :: Socket.Socket -> Handlers -> IO ()
-acceptLoop sock handlers =
-  Monad.forever $ do
-    (conn, _) <- Socket.accept sock
-    Concurrent.forkFinally (serve conn handlers) (const (Socket.close conn))
+    Nothing -> action UnixSocket.NotAsked
+    Just path -> UnixSocket.withListener path (\conn -> serve conn handlers) action
 
 serve :: Socket.Socket -> Handlers -> IO ()
 serve conn handlers = do

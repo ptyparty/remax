@@ -50,6 +50,7 @@ import Remax.UI.Model.Load qualified as Load
 import Remax.UI.Model.Nav qualified as Nav
 import Remax.UI.Model.Watch qualified as Watch
 import Remax.UI.Model.Work qualified as WorkModel
+import Remax.UnixSocket qualified as UnixSocket
 import Remax.Vi qualified as Vi
 import System.Environment qualified as Env
 import System.IO qualified as SysIO
@@ -84,7 +85,7 @@ runReview mode pullMeta root roots story = do
   startup <- loadStartup mode root
   let
     chan = suChan startup
-  final <- Remote.withListener (agentRequest chan) . Context.withListener (contextHandlers chan) . Watch.withWatcher $ \mgr watchMode -> do
+  final <- Remote.withListener (agentRequest chan) $ \remote -> Context.withListener (contextHandlers chan) $ \context -> Watch.withWatcher $ \mgr watchMode -> do
     dirWatch <- Watch.installWatches mgr chan root watchMode
     -- probed once: doing it per yank would be a process spawn a keystroke
     clip <- Clipboard.discoverClipboard
@@ -94,13 +95,26 @@ runReview mode pullMeta root roots story = do
     -- the line you just cut, and `dd p` would not put the line back.
     alreadyThere <- Clipboard.readClipboard clip
     let
-      st0 = initialState startup mode pullMeta root roots story watchMode dirWatch clip alreadyThere
+      st0 = initialState startup mode pullMeta root roots story watchMode dirWatch clip alreadyThere (listenerNotice remote context)
     startBeats chan
     vty <- buildVty
     Brick.customMain vty buildVty (Just chan) app (parkAtStart (Tour.installTour (suTour startup) st0))
   Monad.unless (T.null (Types.stTitle final)) clearTitle
   Store.finishPass (suConn startup) (Types.stPassId final)
   printSummary final
+
+listenerNotice :: UnixSocket.Listener -> UnixSocket.Listener -> Maybe T.Text
+listenerNotice remote context =
+  let
+    off what listener =
+      case listener of
+        UnixSocket.Skipped refusal -> Just ("\9888 " <> what <> " is off: " <> UnixSocket.renderRefusal refusal)
+        UnixSocket.Listening -> Nothing
+        UnixSocket.NotAsked -> Nothing
+  in
+    case Maybe.catMaybes [off "remax do" remote, off "komux context" context] of
+      [] -> Nothing
+      notices -> Just (T.intercalate " \183 " notices)
 
 agentRequest :: BChan.BChan Types.REvent -> Remote.Request -> IO Remote.Reply
 agentRequest chan request = do
@@ -205,14 +219,15 @@ initialState ::
   Watch.DirWatch ->
   Clipboard.Clipboard ->
   Maybe T.Text ->
+  Maybe T.Text ->
   Types.St
-initialState startup mode pullMeta root roots story watchMode dirWatch clip alreadyThere =
+initialState startup mode pullMeta root roots story watchMode dirWatch clip alreadyThere listening =
   Types.St
     { Types.stFiles = []
     , Types.stCurF = 0
     , Types.stCurH = 0
     , Types.stVerdicts = suVerdicts startup
-    , Types.stMsg = if watchMode == Types.PollingWatch then Watch.watchPollWarning else "loading\8230"
+    , Types.stMsg = startMessage watchMode listening
     , Types.stRoot = root
     , Types.stMode = mode
     , Types.stTreeMode = treeModeOf mode
@@ -303,6 +318,7 @@ initialState startup mode pullMeta root roots story watchMode dirWatch clip alre
     , Types.stRefreshing = False
     , Types.stLoadedOnce = False
     , Types.stGeneratedOut = 0
+    , Types.stListenerNotice = listening
     , Types.stVi = Vi.viIdle
     , Types.stSearchDir = 1
     , Types.stHeldMove = Types.NotHeld
@@ -327,6 +343,15 @@ initialState startup mode pullMeta root roots story watchMode dirWatch clip alre
     , Types.stStory = story
     , Types.stPlaces = Map.empty
     }
+
+startMessage :: Types.WatchMode -> Maybe T.Text -> T.Text
+startMessage watchMode listening =
+  let
+    watching = if watchMode == Types.PollingWatch then Just Watch.watchPollWarning else Nothing
+  in
+    case Maybe.catMaybes [watching, listening] of
+      [] -> "loading\8230"
+      said -> T.intercalate " \183 " said
 
 parkAtStart :: Types.St -> Types.St
 parkAtStart st0 =

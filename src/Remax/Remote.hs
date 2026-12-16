@@ -11,9 +11,7 @@ module Remax.Remote
   , workspaceTab
   ) where
 
-import Control.Concurrent qualified as Concurrent
 import Control.Exception qualified as Exception
-import Control.Monad qualified as Monad
 import Data.ByteString qualified as BS
 import Data.Either qualified as Either
 import Data.Maybe qualified as Maybe
@@ -22,6 +20,7 @@ import Data.Text.Encoding qualified as TE
 import Data.Text.Encoding.Error qualified as TEE
 import Network.Socket qualified as Socket
 import Network.Socket.ByteString qualified as SocketBS
+import Remax.UnixSocket qualified as UnixSocket
 import System.Directory qualified as Directory
 import System.Environment qualified as Env
 import System.FilePath ((</>))
@@ -70,35 +69,11 @@ socketDir = do
     (_, Just dir) | not (null dir) -> dir </> "remax"
     _ -> temp </> "remax"
 
-withListener :: (Request -> IO Reply) -> IO a -> IO a
+withListener :: (Request -> IO Reply) -> (UnixSocket.Listener -> IO a) -> IO a
 withListener handle action = do
   dir <- socketDir
   pid <- Posix.getProcessID
-  let
-    path = dir </> (show pid <> ".sock")
-  Directory.createDirectoryIfMissing True dir
-  removeQuietly path
-  opened <- Exception.try (bindAt path) :: IO (Either Exception.IOException Socket.Socket)
-  case opened of
-    Left _ -> action
-    Right sock ->
-      Exception.bracket
-        (Concurrent.forkIO (acceptLoop sock handle))
-        (\loop -> Concurrent.killThread loop >> Socket.close sock >> removeQuietly path)
-        (const action)
-
-bindAt :: FilePath -> IO Socket.Socket
-bindAt path = do
-  sock <- Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol
-  Socket.bind sock (Socket.SockAddrUnix path)
-  Socket.listen sock 4
-  pure sock
-
-acceptLoop :: Socket.Socket -> (Request -> IO Reply) -> IO ()
-acceptLoop sock handle =
-  Monad.forever $ do
-    (conn, _) <- Socket.accept sock
-    Concurrent.forkFinally (answer conn handle) (const (Socket.close conn))
+  UnixSocket.withListener (dir </> (show pid <> ".sock")) (\conn -> answer conn handle) action
 
 answer :: Socket.Socket -> (Request -> IO Reply) -> IO ()
 answer conn handle = do
@@ -138,27 +113,25 @@ answered reply =
     _ -> True
 
 ask :: Request -> FilePath -> IO (Maybe Reply)
-ask request path = do
-  got <- Exception.try (Timeout.timeout askTimeoutUs (exchange request path)) :: IO (Either Exception.IOException (Maybe Reply))
-  case got of
-    Left _ -> removeQuietly path >> pure Nothing
-    Right reply -> pure reply
+ask request path =
+  case UnixSocket.socketPath path of
+    Left _ -> pure Nothing
+    Right socket -> do
+      got <- Exception.try (Timeout.timeout askTimeoutUs (exchange request socket)) :: IO (Either Exception.IOException (Maybe Reply))
+      case got of
+        Left _ -> UnixSocket.removeQuietly path >> pure Nothing
+        Right reply -> pure reply
 
 askTimeoutUs :: Int
 askTimeoutUs = 35000000
 
-exchange :: Request -> FilePath -> IO Reply
-exchange request path =
-  Exception.bracket
-    (Socket.socket Socket.AF_UNIX Socket.Stream Socket.defaultProtocol)
-    Socket.close
-    ( \sock -> do
-        Socket.connect sock (Socket.SockAddrUnix path)
-        SocketBS.sendAll sock (TE.encodeUtf8 (encodeRequest request))
-        Socket.shutdown sock Socket.ShutdownSend
-        raw <- receiveAll sock
-        pure (Maybe.fromMaybe NotHere (decodeReply raw))
-    )
+exchange :: Request -> UnixSocket.SocketPath -> IO Reply
+exchange request socket =
+  UnixSocket.withConnection socket $ \sock -> do
+    SocketBS.sendAll sock (TE.encodeUtf8 (encodeRequest request))
+    Socket.shutdown sock Socket.ShutdownSend
+    raw <- receiveAll sock
+    pure (Maybe.fromMaybe NotHere (decodeReply raw))
 
 receiveAll :: Socket.Socket -> IO BS.ByteString
 receiveAll sock =
@@ -215,6 +188,3 @@ decodeReply raw =
       "refused" -> Just (Refused said)
       "nothere" -> Just NotHere
       _ -> Nothing
-
-removeQuietly :: FilePath -> IO ()
-removeQuietly path = Monad.void (Exception.try (Directory.removeFile path) :: IO (Either Exception.IOException ()))

@@ -29,6 +29,7 @@ import System.Exit qualified as Exit
 import System.FilePath ((</>))
 import System.Posix.Process qualified as Posix
 import Test.QuickCheck qualified as QC
+import UnixSocketTest qualified as UnixSocketTest
 
 data Op
   = AddNote Int (NEL.NonEmpty Int)
@@ -913,8 +914,9 @@ main = do
       softWrapOk <- SoftWrapTest.run
       screenLinesOk <- ScreenLinesTest.run
       generatedOk <- GeneratedTest.run root
+      unixSocketOk <- UnixSocketTest.run
       let
         failures = [name | Check name ok <- examples, not ok]
       Monad.forM_ failures (putStrLn . ("FAILED: " <>))
-      Monad.unless (all QC.isSuccess results && null failures && softWrapOk && screenLinesOk && generatedOk) Exit.exitFailure
+      Monad.unless (all QC.isSuccess results && null failures && softWrapOk && screenLinesOk && generatedOk && unixSocketOk) Exit.exitFailure
       putStrLn (show (length examples) ++ " example checks passed")
