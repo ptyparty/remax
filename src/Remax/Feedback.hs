@@ -21,6 +21,7 @@ module Remax.Feedback
   , Drafted (..)
   , commentOnHunk
   , Noted (..)
+  , NoteContext (..)
   , noteOnLines
   , proposeOn
   , Withdrawal (..)
@@ -359,7 +360,7 @@ replyTo conn root target text = do
             (Just file, Just spanLines) -> do
               let
                 verdict = Maybe.fromMaybe Store.Questioned (Maybe.listToMaybe (Maybe.mapMaybe listedLineVerdict (listedLines l)))
-                lineSpan = Conv.LineSpan {Conv.spanPath = file, Conv.spanSide = Conv.HeadSide, Conv.spanLines = spanLines, Conv.spanAt = fmap Conv.CommitSha (listedCommit l)}
+                lineSpan = Conv.LineSpan {Conv.spanPath = file, Conv.spanSide = Conv.HeadSide, Conv.spanLines = spanLines, Conv.spanAt = fmap Conv.CommitSha (listedCommit l), Conv.spanBlob = Nothing}
                 note = Conv.OnLinesOnly (Conv.LocalId target) lineSpan verdict
               _ <- WorkStore.addAside conn scope note (Conv.Agent agentName) body
               fmap (Replied (length (listedLines l))) (WorkStore.conversationScope conn scope note)
@@ -394,15 +395,22 @@ commentOnHunk conn root pull hunk text = do
     Nothing -> pure EmptyHunk
     Just ne -> do
       let
-        lineSpan = Conv.LineSpan {Conv.spanPath = T.pack (Hunks.hunkFile hunk), Conv.spanSide = side, Conv.spanLines = ne, Conv.spanAt = Nothing}
+        lineSpan = Conv.LineSpan {Conv.spanPath = T.pack (Hunks.hunkFile hunk), Conv.spanSide = side, Conv.spanLines = ne, Conv.spanAt = Nothing, Conv.spanBlob = Nothing}
         draft = Conv.NewThread lid (Conv.OnLines lineSpan)
       _ <- WorkStore.setProposal conn scope draft agentName (Conv.Markdown text)
       fmap (Drafted lid) (WorkStore.conversationScope conn scope draft)
 
 data Noted = Noted Conv.ConversationId [Conv.SpanLine] | NoChangedLines
 
-noteOnLines :: SQLite.Connection -> FilePath -> Maybe Int -> [Hunks.Hunk] -> T.Text -> LineRange.Lines -> T.Text -> IO Noted
-noteOnLines conn root pull hunks path ls text = do
+data NoteContext = NoteContext
+  { ncHead :: Maybe T.Text
+  , ncBranch :: Maybe T.Text
+  , ncFileLines :: [T.Text]
+  , ncWriteBlob :: IO (Maybe T.Text)
+  }
+
+noteOnLines :: SQLite.Connection -> FilePath -> Maybe Int -> [Hunks.Hunk] -> NoteContext -> T.Text -> LineRange.Lines -> T.Text -> IO Noted
+noteOnLines conn root pull hunks nc path ls text = do
   let
     repo = T.pack root
     scope = WorkStore.Scope {WorkStore.scopeRepo = repo, WorkStore.scopePull = pull}
@@ -417,9 +425,18 @@ noteOnLines conn root pull hunks path ls text = do
     Nothing -> pure NoChangedLines
     Just spanLines -> do
       lid <- WorkStore.newLocalId repo (map Conv.slKey found)
+      blob <- ncWriteBlob nc
       let
-        lineSpan = Conv.LineSpan {Conv.spanPath = path, Conv.spanSide = Conv.HeadSide, Conv.spanLines = spanLines, Conv.spanAt = Nothing}
-      _ <- WorkStore.addAside conn scope (Conv.OnLinesOnly lid lineSpan Store.Reviewed) (Conv.Agent agentName) (Conv.Markdown text)
+        lineSpan =
+          Conv.LineSpan
+            { Conv.spanPath = path
+            , Conv.spanSide = Conv.HeadSide
+            , Conv.spanLines = spanLines
+            , Conv.spanAt = fmap Conv.CommitSha (ncHead nc)
+            , Conv.spanBlob = fmap Conv.BlobSha blob
+            }
+        meta = WorkStore.noteMetaFor (ncBranch nc) (ncFileLines nc) spanLines
+      _ <- WorkStore.addNote conn scope lid lineSpan Store.Reviewed meta (Conv.Agent agentName) (Conv.Markdown text)
       pure (Noted (Conv.NoteConversation lid) found)
 
 -- | The agent's proposed text on a conversation; the next replaces it.

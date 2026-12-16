@@ -325,6 +325,9 @@ openStore = do
     \  side TEXT NOT NULL,\
     \  commit_sha TEXT,\
     \  verdict TEXT,\
+    \  branch TEXT,\
+    \  blob_sha TEXT,\
+    \  context_json TEXT,\
     \  created_at TEXT NOT NULL DEFAULT (datetime('now')))"
   SQLite.execute_
     conn
@@ -388,11 +391,7 @@ migrate conn = do
       IO [(Int, T.Text, T.Text, Int, Maybe T.Text, Int)]
   Monad.unless ("title" `elem` map (\(_, name, _, _, _, _) -> name) stepCols) $
     SQLite.execute_ conn "ALTER TABLE tour_step ADD COLUMN title TEXT"
-  postCols <-
-    SQLite.query_ conn "PRAGMA table_info(note_post)" ::
-      IO [(Int, T.Text, T.Text, Int, Maybe T.Text, Int)]
-  let
-    postNames = map (\(_, name, _, _, _, _) -> name) postCols
+  postNames <- tableColumns conn "note_post"
   -- one-time carry-over from the old note/reply column pair into the
   -- conversation table: note becomes the opening reviewer post, reply
   -- the agent's answer after it
@@ -421,7 +420,19 @@ migrate conn = do
   Monad.unless ("group_id" `elem` postNames) $ do
     SQLite.execute_ conn "ALTER TABLE note_post ADD COLUMN group_id TEXT"
     nameExistingGroups conn
+  mapM_ (addNoteColumns conn) ["work_target", "note_archive"]
   NoteArchive.absorbRetiredRows conn
+
+addNoteColumns :: SQLite.Connection -> T.Text -> IO ()
+addNoteColumns conn table = do
+  names <- tableColumns conn table
+  Monad.forM_ ["branch", "blob_sha", "context_json"] $ \col ->
+    Monad.unless (col `elem` names) $
+      SQLite.execute_ conn (SQLite.Query ("ALTER TABLE " <> table <> " ADD COLUMN " <> col <> " TEXT"))
+
+tableColumns :: SQLite.Connection -> T.Text -> IO [T.Text]
+tableColumns conn table =
+  fmap (map SQLite.fromOnly) (SQLite.query conn "SELECT name FROM pragma_table_info(?)" (SQLite.Only table))
 
 recordView :: SQLite.Connection -> T.Text -> T.Text -> T.Text -> IO ()
 recordView conn repo tab mode = do

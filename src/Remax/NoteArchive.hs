@@ -4,6 +4,9 @@ module Remax.NoteArchive
   ( Retirement (..)
   , ExportedNote (..)
   , ExportedLine (..)
+  , exportedLineJson
+  , encodeContextJson
+  , decodeContextJson
   , ExportedPost (..)
   , Reach (..)
   , Retention (..)
@@ -26,8 +29,10 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe qualified as Maybe
 import Data.Set qualified as Set
 import Data.Text qualified as T
+import Data.Text.Read qualified as TR
 import Database.SQLite.Simple qualified as SQLite
 import Remax.Author qualified as Author
+import Remax.Json qualified as Json
 
 data Retirement = Open | Retired T.Text
   deriving (Eq, Show)
@@ -37,6 +42,37 @@ data ExportedLine = ExportedLine
   , lineText :: T.Text
   }
   deriving (Eq, Show)
+
+exportedLineJson :: ExportedLine -> Json.Json
+exportedLineJson l =
+  Json.JObject
+    [ ("line_no", maybe Json.JNull (Json.JNumber . T.pack . show) (lineNumber l))
+    , ("text", Json.JString (lineText l))
+    ]
+
+encodeContextJson :: [ExportedLine] -> Maybe T.Text
+encodeContextJson ls =
+  if null ls
+    then Nothing
+    else Just (Json.encode (Json.JArray (map exportedLineJson ls)))
+
+decodeContextJson :: Maybe T.Text -> [ExportedLine]
+decodeContextJson stored =
+  let
+    number json = case json of
+      Json.JNumber n -> case TR.signed TR.decimal n of
+        Right (i, rest) | T.null rest -> Just i
+        _ -> Nothing
+      _ -> Nothing
+    line json = do
+      text <- case Json.field "text" json of
+        Just (Json.JString t) -> Just t
+        _ -> Nothing
+      Just (ExportedLine (Json.field "line_no" json >>= number) text)
+  in
+    case stored >>= Json.decode of
+      Just (Json.JArray items) -> Maybe.fromMaybe [] (traverse line items)
+      _ -> []
 
 data ExportedPost = ExportedPost
   { postKind :: T.Text
@@ -55,6 +91,9 @@ data ExportedNote = ExportedNote
   , noteVerdict :: Maybe T.Text
   , noteRef :: Maybe T.Text
   , noteCommit :: Maybe T.Text
+  , noteBranch :: Maybe T.Text
+  , noteBlob :: Maybe T.Text
+  , noteContext :: [ExportedLine]
   , noteStarted :: T.Text
   , noteLines :: [ExportedLine]
   , notePosts :: [ExportedPost]
@@ -92,6 +131,9 @@ createSchema conn =
       \  verdict TEXT,\
       \  ref TEXT,\
       \  commit_sha TEXT,\
+      \  branch TEXT,\
+      \  blob_sha TEXT,\
+      \  context_json TEXT,\
       \  created_at TEXT NOT NULL,\
       \  retired_at TEXT NOT NULL DEFAULT (datetime('now')))"
     , "CREATE TABLE IF NOT EXISTS note_archive_line (\
@@ -126,11 +168,25 @@ data TargetRow = TargetRow
   , trSide :: T.Text
   , trVerdict :: Maybe T.Text
   , trCommit :: Maybe T.Text
+  , trBranch :: Maybe T.Text
+  , trBlob :: Maybe T.Text
+  , trContext :: Maybe T.Text
   , trCreatedAt :: T.Text
   }
 
 instance SQLite.FromRow TargetRow where
-  fromRow = TargetRow <$> SQLite.field <*> SQLite.field <*> SQLite.field <*> SQLite.field <*> SQLite.field <*> SQLite.field <*> SQLite.field
+  fromRow =
+    TargetRow
+      <$> SQLite.field
+      <*> SQLite.field
+      <*> SQLite.field
+      <*> SQLite.field
+      <*> SQLite.field
+      <*> SQLite.field
+      <*> SQLite.field
+      <*> SQLite.field
+      <*> SQLite.field
+      <*> SQLite.field
 
 data LineRow = LineRow
   { lrRepo :: T.Text
@@ -184,6 +240,9 @@ data DraftTarget = DraftTarget
   , dtSide :: T.Text
   , dtVerdict :: Maybe T.Text
   , dtCommit :: Maybe T.Text
+  , dtBranch :: Maybe T.Text
+  , dtBlob :: Maybe T.Text
+  , dtContext :: Maybe T.Text
   , dtCreatedAt :: T.Text
   }
 
@@ -280,7 +339,7 @@ loadNotes conn noteFilter scope = do
         (Map.fromList . map (\place -> (plKey place, place)))
         (SQLite.query conn (SQLite.Query ("SELECT key, file, line, line_no, ref, commit_sha FROM line_verdict WHERE key IN (" <> holesFor ks <> ")")) ks)
   targets <-
-    restricted "SELECT repo, local_id, path, side, verdict, commit_sha, created_at FROM work_target" ["kind = 'note'"] "" TargetSource
+    restricted "SELECT repo, local_id, path, side, verdict, commit_sha, branch, blob_sha, context_json, created_at FROM work_target" ["kind = 'note'"] "" TargetSource
   lineRows <-
     restricted "SELECT repo, local_id, key, line_no, line FROM work_target_line" [] " ORDER BY local_id, seq" LineSource
   workRows <-
@@ -291,10 +350,6 @@ loadNotes conn noteFilter scope = do
       (restricted "SELECT repo, COALESCE(group_id, key), key, author, body, created_at FROM note_post" [] " ORDER BY seq, key" LegacySource)
   let
     targetIds = Set.fromList (map (\t -> (trRepo t, trLocalId t)) targets)
-    targetDraft t =
-      ( (trRepo t, trLocalId t)
-      , mempty {draftTarget = Just DraftTarget {dtPath = trPath t, dtSide = trSide t, dtVerdict = trVerdict t, dtCommit = trCommit t, dtCreatedAt = trCreatedAt t}}
-      )
     lineDraft l = ((lrRepo l, lrLocalId l), mempty {draftLines = [DraftLine {dlKey = lrKey l, dlLineNo = lrLineNo l, dlText = lrText l}]})
     workDraft w = ((wrRepo w, wrTargetId w), mempty {draftWork = [ExportedPost (wrKind w) (wrAuthor w) (wrBody w) (wrCreatedAt w)]})
     legacyDraft l =
@@ -312,6 +367,25 @@ loadNotes conn noteFilter scope = do
     wantedKeys = List.nub (concatMap keysOf (Map.elems drafts))
   places <- fmap Map.unions (mapM placesOf (chunksOf 400 wantedKeys))
   pure (Maybe.mapMaybe (\((repo, nid), draft) -> assemble places repo nid draft) (Map.toList drafts))
+
+targetDraft :: TargetRow -> ((T.Text, T.Text), Draft)
+targetDraft t =
+  ( (trRepo t, trLocalId t)
+  , mempty
+      { draftTarget =
+          Just
+            DraftTarget
+              { dtPath = trPath t
+              , dtSide = trSide t
+              , dtVerdict = trVerdict t
+              , dtCommit = trCommit t
+              , dtBranch = trBranch t
+              , dtBlob = trBlob t
+              , dtContext = trContext t
+              , dtCreatedAt = trCreatedAt t
+              }
+      }
+  )
 
 keysOf :: Draft -> [T.Text]
 keysOf draft = map dlKey (draftLines draft) ++ map dgKey (draftLegacy draft)
@@ -357,6 +431,9 @@ assemble places repo nid draft =
             , noteCommit = case draftTarget draft >>= dtCommit of
                 Just sha -> Just sha
                 Nothing -> firstJust plCommit
+            , noteBranch = draftTarget draft >>= dtBranch
+            , noteBlob = draftTarget draft >>= dtBlob
+            , noteContext = decodeContextJson (draftTarget draft >>= dtContext)
             , noteStarted = started
             , noteLines = if null targetLines then legacyLines else targetLines
             , notePosts = posts
@@ -371,6 +448,9 @@ data ArchivedHead = ArchivedHead
   , ahVerdict :: Maybe T.Text
   , ahRef :: Maybe T.Text
   , ahCommit :: Maybe T.Text
+  , ahBranch :: Maybe T.Text
+  , ahBlob :: Maybe T.Text
+  , ahContext :: Maybe T.Text
   , ahStarted :: T.Text
   , ahRetired :: T.Text
   }
@@ -379,6 +459,9 @@ instance SQLite.FromRow ArchivedHead where
   fromRow =
     ArchivedHead
       <$> SQLite.field
+      <*> SQLite.field
+      <*> SQLite.field
+      <*> SQLite.field
       <*> SQLite.field
       <*> SQLite.field
       <*> SQLite.field
@@ -414,7 +497,7 @@ archivedNotes conn = do
   heads <-
     SQLite.query_
       conn
-      "SELECT archived_id, repo, note_id, file, side, verdict, ref, commit_sha, created_at, retired_at FROM note_archive ORDER BY archived_id"
+      "SELECT archived_id, repo, note_id, file, side, verdict, ref, commit_sha, branch, blob_sha, context_json, created_at, retired_at FROM note_archive ORDER BY archived_id"
   lineRows <-
     SQLite.query_ conn "SELECT archived_id, line_no, line FROM note_archive_line ORDER BY archived_id, seq"
   postRows <-
@@ -432,6 +515,9 @@ archivedNotes conn = do
         , noteVerdict = ahVerdict h
         , noteRef = ahRef h
         , noteCommit = ahCommit h
+        , noteBranch = ahBranch h
+        , noteBlob = ahBlob h
+        , noteContext = decodeContextJson (ahContext h)
         , noteStarted = ahStarted h
         , noteLines = Map.findWithDefault [] (ahId h) linesOf
         , notePosts = Map.findWithDefault [] (ahId h) postsOf
@@ -556,8 +642,11 @@ archiveNote conn retiredAt n = do
     _ -> do
       SQLite.execute
         conn
-        "INSERT INTO note_archive (repo, note_id, file, side, verdict, ref, commit_sha, created_at, retired_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')))"
-        (noteRepo n, noteId n, noteFile n, noteSide n, noteVerdict n, noteRef n, noteCommit n, noteStarted n, retiredAt)
+        "INSERT INTO note_archive (repo, note_id, file, side, verdict, ref, commit_sha, branch, blob_sha, context_json, created_at, retired_at)\
+        \ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')))"
+        ( (noteRepo n, noteId n, noteFile n, noteSide n, noteVerdict n, noteRef n, noteCommit n)
+            SQLite.:. (noteBranch n, noteBlob n, encodeContextJson (noteContext n), noteStarted n, retiredAt)
+        )
       archived <- SQLite.lastInsertRowId conn
       storeArchiveParts conn archived (noteLines n) (notePosts n)
 
@@ -706,6 +795,9 @@ retiredGroupNote repo gid posts =
       , noteVerdict = Nothing
       , noteRef = firstJust rpRef
       , noteCommit = firstJust rpCommit
+      , noteBranch = Nothing
+      , noteBlob = Nothing
+      , noteContext = []
       , noteStarted = minimum (map rpCreatedAt posts)
       , noteLines = map (\r -> ExportedLine (rpLineNo r) (Maybe.fromMaybe "" (rpLine r))) keys
       , notePosts = map post (filter (\r -> Just (rpKey r) == firstKey) posts)

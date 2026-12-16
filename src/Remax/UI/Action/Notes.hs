@@ -11,6 +11,7 @@ module Remax.UI.Action.Notes
   ) where
 
 import Brick qualified as Brick
+import Control.Applicative ((<|>))
 import Control.Monad qualified as Monad
 import Control.Monad.IO.Class qualified as MonadIO
 import Control.Monad.State qualified as State
@@ -19,10 +20,12 @@ import Data.Map.Strict qualified as Map
 import Data.Maybe qualified as Maybe
 import Data.Set qualified as Set
 import Data.Text qualified as T
+import Database.SQLite.Simple qualified as SQLite
 import Graphics.Vty qualified as V
 import Remax.Config qualified as Config
 import Remax.Conversation qualified as Conv
 import Remax.DiffModel qualified as DiffModel
+import Remax.Git qualified as Git
 import Remax.Modal qualified as Modal
 import Remax.NoteArchive qualified as NoteArchive
 import Remax.SoftWrap qualified as SoftWrap
@@ -144,7 +147,11 @@ openNotePopup v undoing = do
             , Types.planUndo = undoing
             , Types.planChoices = choices
             , Types.planChosen = defaultChoice choices
+            , Types.planBase = maybe [] Types.fvBase (Types.currentFileMay st)
+            , Types.planBuffer = Types.currentFileMay st >>= bufferOf
+            , Types.planRows = maybe [] Types.fvRows (Types.currentFileMay st)
             }
+        bufferOf fv = if Types.untouchedDeletion fv then Nothing else Just (Types.bufferNewLines fv)
       State.modify (\s -> s {Types.stNotePopup = Just (Types.NotePopup ed1 (Types.NoteOn plan)), Types.stVi = Vi.viIdle})
 
 -- Space u on a plain line: retire the notes written on it.
@@ -412,33 +419,72 @@ savePlan plan text = do
     body = Conv.Markdown text
     lineSpan = Types.planSpan plan
     chosen = Maybe.fromMaybe Types.NewNote (Types.safeIdx (Types.planChoices plan) (Types.planChosen plan))
-    rangeText = Threads.anchorPlace . Conv.OnLines
   if T.null text
     then Types.setMsg "empty note \8212 the mark stays"
     else case chosen of
       Types.NewNote -> do
         lid <- MonadIO.liftIO (WorkStore.newLocalId (Types.repoText st) (Conv.spanKeys lineSpan))
-        Monad.void (MonadIO.liftIO (WorkStore.addAside conn scope (Conv.OnLinesOnly lid lineSpan (Types.planVerdict plan)) Conv.Viewer body))
+        blob <- MonadIO.liftIO (blobFor st plan (Conv.spanSide lineSpan))
+        let
+          meta = WorkStore.noteMetaFor (branchFor st) (contextLinesFor plan (Conv.spanSide lineSpan)) (Conv.spanLines lineSpan)
+        Monad.void (MonadIO.liftIO (WorkStore.addNote conn scope lid lineSpan {Conv.spanBlob = blob} (Types.planVerdict plan) meta Conv.Viewer body))
         WorkModel.reloadWork
         Types.setMsg ("note on " <> rangeText lineSpan)
       Types.ReplyNote conv -> do
         Monad.void (MonadIO.liftIO (WorkStore.addAside conn scope (Conv.convTarget conv) Conv.Viewer body))
         WorkModel.reloadWork
         Types.setMsg ("reply on " <> Threads.anchorPlace (Conv.convAnchor conv))
-      Types.JoinNote conv ->
-        case Conv.convTarget conv of
-          Conv.OnLinesOnly lid old verdict -> do
-            let
-              grown = Conv.spanUnion old lineSpan
-            Monad.void (MonadIO.liftIO (WorkStore.addAside conn scope (Conv.OnLinesOnly lid old verdict) Conv.Viewer body))
-            MonadIO.liftIO (WorkStore.growNote conn (Types.repoText st) lid grown)
-            WorkModel.reloadWork
-            Types.setMsg ("on " <> rangeText lineSpan <> " \183 the note under " <> rangeText old <> " now covers " <> rangeText grown)
-          _ -> Types.setMsg "that conversation cannot grow"
+      Types.JoinNote conv -> joinNote st conn scope plan conv body
       Types.ReplyOutdated conv -> do
         Monad.void (MonadIO.liftIO (WorkStore.addAside conn scope (Conv.convTarget conv) Conv.Viewer body))
         WorkModel.reloadWork
         Types.setMsg ("reply to the outdated note \183 was " <> Threads.anchorPlace (Conv.convAnchor conv))
+
+rangeText :: Conv.LineSpan -> T.Text
+rangeText = Threads.anchorPlace . Conv.OnLines
+
+joinNote :: Types.St -> SQLite.Connection -> WorkStore.Scope -> Types.NotePlan -> Conv.Conversation -> Conv.Markdown -> Brick.EventM Types.Name Types.St ()
+joinNote st conn scope plan conv body =
+  let
+    lineSpan = Types.planSpan plan
+  in
+    case Conv.convTarget conv of
+      Conv.OnLinesOnly lid old verdict -> do
+        let
+          joined = Conv.joinedContext Conv.contextRadius (contextLinesFor plan (Conv.spanSide old)) (liveNumbers plan old) old lineSpan
+        blob <- MonadIO.liftIO (blobFor st plan (Conv.spanSide (Conv.jsSpan joined)))
+        let
+          grown = (Conv.jsSpan joined) {Conv.spanBlob = blob <|> Conv.spanBlob (Conv.jsSpan joined)}
+        Monad.void (MonadIO.liftIO (WorkStore.addAside conn scope (Conv.OnLinesOnly lid old verdict) Conv.Viewer body))
+        MonadIO.liftIO (WorkStore.growNote conn (Types.repoText st) lid grown (WorkStore.NoteMeta (branchFor st) (Conv.jsContext joined)))
+        WorkModel.reloadWork
+        Types.setMsg ("on " <> rangeText lineSpan <> " \183 the note under " <> rangeText old <> " now covers " <> rangeText grown)
+      _ -> Types.setMsg "that conversation cannot grow"
+
+liveNumbers :: Types.NotePlan -> Conv.LineSpan -> Map.Map Store.LineKey Int
+liveNumbers plan old =
+  if Conv.spanPath old == Conv.spanPath (Types.planSpan plan)
+    then Anchor.lineNumbersFor (Types.planRows plan) (Conv.spanSide old) (Conv.spanKeys old)
+    else Map.empty
+
+contextLinesFor :: Types.NotePlan -> Conv.Side -> [T.Text]
+contextLinesFor plan side =
+  case side of
+    Conv.BaseSide -> Types.planBase plan
+    Conv.HeadSide -> Maybe.fromMaybe [] (Types.planBuffer plan)
+
+branchFor :: Types.St -> Maybe T.Text
+branchFor st =
+  if Git.isWorkingTreeMode (Types.effectiveMode st)
+    then Types.stBranch st
+    else Nothing
+
+blobFor :: Types.St -> Types.NotePlan -> Conv.Side -> IO (Maybe Conv.BlobSha)
+blobFor st plan side =
+  case (side, Types.planBuffer plan) of
+    (Conv.HeadSide, Just ls)
+      | Git.isWorkingTreeMode (Types.effectiveMode st) -> fmap (fmap Conv.BlobSha) (Git.writeBlob (Types.stRoot st) ls)
+    _ -> pure Nothing
 
 notePopupVi :: Types.St -> Types.NotePopup -> V.Event -> Brick.EventM Types.Name Types.St ()
 notePopupVi st np ev =

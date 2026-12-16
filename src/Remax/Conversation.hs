@@ -8,6 +8,8 @@ module Remax.Conversation
   , sideText
   , parseSide
   , CommitSha (..)
+  , BlobSha (..)
+  , ContextLine (..)
   , SpanLine (..)
   , LineSpan (..)
   , spanKeys
@@ -52,6 +54,10 @@ module Remax.Conversation
   , conversationFor
   , conversationTime
   , spanUnion
+  , contextRadius
+  , extractContext
+  , JoinedSpan (..)
+  , joinedContext
   , comment
   , reply
   , ask
@@ -96,6 +102,15 @@ parseSide t = if t == "base" then BaseSide else HeadSide
 newtype CommitSha = CommitSha {commitShaToText :: T.Text}
   deriving (Eq, Ord, Show)
 
+newtype BlobSha = BlobSha {blobShaToText :: T.Text}
+  deriving (Eq, Ord, Show)
+
+data ContextLine = ContextLine
+  { clLineNo :: Int
+  , clText :: T.Text
+  }
+  deriving (Eq, Ord, Show)
+
 data SpanLine = SpanLine
   { slKey :: Store.LineKey
   , slLineNo :: Int
@@ -108,6 +123,7 @@ data LineSpan = LineSpan
   , spanSide :: Side
   , spanLines :: NEL.NonEmpty SpanLine
   , spanAt :: Maybe CommitSha
+  , spanBlob :: Maybe BlobSha
   }
   deriving (Eq, Ord, Show)
 
@@ -431,6 +447,51 @@ spanUnion a b =
     case merged of
       (l : ls) -> a {spanLines = l NEL.:| ls}
       [] -> a
+
+extractContext :: Int -> [T.Text] -> NEL.NonEmpty SpanLine -> [ContextLine]
+extractContext radius fileLines marked =
+  case NEL.nonEmpty (filter (> 0) (map slLineNo (NEL.toList marked))) of
+    Nothing -> []
+    Just numbers ->
+      let
+        lo = max 1 (minimum numbers - radius)
+        hi = min (length fileLines) (maximum numbers + radius)
+        window = List.take (hi - lo + 1) (drop (lo - 1) (zip [1 ..] fileLines))
+        clipped = map (\(n, t) -> ContextLine n (T.take maxContextLine t)) window
+        totals = drop 1 (scanl (+) 0 (map (T.length . clText) clipped))
+      in
+        map snd (takeWhile ((<= maxContextChars) . fst) (zip totals clipped))
+
+contextRadius :: Int
+contextRadius = 8
+
+maxContextLine :: Int
+maxContextLine = 2000
+
+maxContextChars :: Int
+maxContextChars = 16000
+
+data JoinedSpan = JoinedSpan
+  { jsSpan :: LineSpan
+  , jsContext :: [ContextLine]
+  }
+  deriving (Eq, Show)
+
+joinedContext :: Int -> [T.Text] -> Map.Map Store.LineKey Int -> LineSpan -> LineSpan -> JoinedSpan
+joinedContext radius fileLines current old new =
+  let
+    moved = relocated current old
+    grown = spanUnion moved new
+    framed = if spanSide new == spanSide old then spanLines grown else spanLines moved
+  in
+    JoinedSpan {jsSpan = grown, jsContext = extractContext radius fileLines framed}
+
+relocated :: Map.Map Store.LineKey Int -> LineSpan -> LineSpan
+relocated current lineSpan =
+  let
+    move l = l {slLineNo = Map.findWithDefault (slLineNo l) (slKey l) current}
+  in
+    lineSpan {spanLines = fmap move (spanLines lineSpan)}
 
 hasPullWork :: OwnWork -> Bool
 hasPullWork own =

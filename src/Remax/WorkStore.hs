@@ -10,6 +10,10 @@ module Remax.WorkStore
   , loadWork
   , addPending
   , addAside
+  , NoteMeta (..)
+  , noNoteMeta
+  , noteMetaFor
+  , addNote
   , setProposal
   , addEdit
   , editWork
@@ -108,9 +112,9 @@ loadTargets conn scope = do
   rows <-
     SQLite.query
       conn
-      "SELECT local_id, kind, anchor, path, side, commit_sha, verdict FROM work_target WHERE repo = ?"
+      "SELECT local_id, kind, anchor, path, side, commit_sha, verdict, blob_sha FROM work_target WHERE repo = ?"
       (SQLite.Only (scopeRepo scope)) ::
-      IO [(T.Text, T.Text, T.Text, T.Text, T.Text, Maybe T.Text, Maybe T.Text)]
+      IO [(T.Text, T.Text, T.Text, T.Text, T.Text, Maybe T.Text, Maybe T.Text, Maybe T.Text)]
   lineRows <-
     SQLite.query
       conn
@@ -119,7 +123,7 @@ loadTargets conn scope = do
       IO [(T.Text, T.Text, Int, T.Text)]
   let
     linesOf = Map.fromListWith (flip (++)) (map (\(lid, k, n, l) -> (lid, [Conv.SpanLine (Store.LineKey k) n l])) lineRows)
-    target (lid, kind, anchor, path, side, sha, verdict) = do
+    target (lid, kind, anchor, path, side, sha, verdict, blob) = do
       spanLines <- NEL.nonEmpty (Map.findWithDefault [] lid linesOf)
       let
         lineSpan =
@@ -128,12 +132,13 @@ loadTargets conn scope = do
             , Conv.spanSide = Conv.parseSide side
             , Conv.spanLines = spanLines
             , Conv.spanAt = fmap Conv.CommitSha sha
+            , Conv.spanBlob = fmap Conv.BlobSha blob
             }
       case (kind, anchor) of
         ("note", _) -> Just (Conv.LocalId lid, Conv.OnLinesOnly (Conv.LocalId lid) lineSpan (Maybe.fromMaybe Store.Questioned (verdict >>= Store.parseVerdict)))
         (_, "lines") -> Just (Conv.LocalId lid, Conv.NewThread (Conv.LocalId lid) (Conv.OnLines lineSpan))
         _ -> Nothing
-    pullTarget (lid, kind, anchor, _, _, _, _) =
+    pullTarget (lid, kind, anchor, _, _, _, _, _) =
       if kind == "new" && anchor == "pull"
         then Just (Conv.LocalId lid, Conv.NewThread (Conv.LocalId lid) Conv.OnPull)
         else Nothing
@@ -216,7 +221,7 @@ loadLegacyNotes conn repo = do
         verdicts = Maybe.mapMaybe (\(_, (_, _, _, v)) -> Store.parseVerdict v) placed
         verdict = if Store.Flagged `elem` verdicts then Store.Flagged else Store.Questioned
         side = if all (\l -> T.isPrefixOf "-" (Conv.slText l)) spanLines then Conv.BaseSide else Conv.HeadSide
-        lineSpan = Conv.LineSpan {Conv.spanPath = path, Conv.spanSide = side, Conv.spanLines = spanLines, Conv.spanAt = Nothing}
+        lineSpan = Conv.LineSpan {Conv.spanPath = path, Conv.spanSide = side, Conv.spanLines = spanLines, Conv.spanAt = Nothing, Conv.spanBlob = Nothing}
         firstKey = NEL.head spanLines
         onFirst (k, _, _, _, _) = Store.LineKey k == Conv.slKey firstKey
         post (k, s, a, b, at) =
@@ -239,22 +244,42 @@ targetColumns target =
     Conv.NewThread (Conv.LocalId l) _ -> ("new", l)
     Conv.OnLinesOnly (Conv.LocalId l) _ _ -> ("note", l)
 
-ensureTarget :: SQLite.Connection -> Scope -> Conv.Target -> IO ()
-ensureTarget conn scope target =
+data NoteMeta = NoteMeta
+  { nmBranch :: Maybe T.Text
+  , nmContext :: [Conv.ContextLine]
+  }
+  deriving (Eq, Show)
+
+noNoteMeta :: NoteMeta
+noNoteMeta = NoteMeta {nmBranch = Nothing, nmContext = []}
+
+noteMetaFor :: Maybe T.Text -> [T.Text] -> NEL.NonEmpty Conv.SpanLine -> NoteMeta
+noteMetaFor branch fileLines spanLines =
+  NoteMeta {nmBranch = branch, nmContext = Conv.extractContext Conv.contextRadius fileLines spanLines}
+
+contextJson :: NoteMeta -> Maybe T.Text
+contextJson meta =
+  NoteArchive.encodeContextJson
+    (map (\c -> NoteArchive.ExportedLine (Just (Conv.clLineNo c)) (Conv.clText c)) (nmContext meta))
+
+ensureTarget :: SQLite.Connection -> Scope -> Conv.Target -> NoteMeta -> IO ()
+ensureTarget conn scope target meta =
   let
     repo = scopeRepo scope
     insertSpan lid kind verdict lineSpan = do
       SQLite.execute
         conn
-        "INSERT OR IGNORE INTO work_target (repo, local_id, kind, anchor, path, side, commit_sha, verdict)\
-        \ VALUES (?, ?, ?, 'lines', ?, ?, ?, ?)"
-        ( repo
-        , Conv.localIdToText lid
-        , kind :: T.Text
-        , Conv.spanPath lineSpan
-        , Conv.sideText (Conv.spanSide lineSpan)
-        , fmap Conv.commitShaToText (Conv.spanAt lineSpan)
-        , fmap Store.verdictText verdict
+        "INSERT OR IGNORE INTO work_target (repo, local_id, kind, anchor, path, side, commit_sha, verdict, branch, blob_sha, context_json)\
+        \ VALUES (?, ?, ?, 'lines', ?, ?, ?, ?, ?, ?, ?)"
+        ( ( repo
+          , Conv.localIdToText lid
+          , kind :: T.Text
+          , Conv.spanPath lineSpan
+          , Conv.sideText (Conv.spanSide lineSpan)
+          , fmap Conv.commitShaToText (Conv.spanAt lineSpan)
+          , fmap Store.verdictText verdict
+          )
+            SQLite.:. (nmBranch meta, fmap Conv.blobShaToText (Conv.spanBlob lineSpan), contextJson meta)
         )
       SQLite.executeMany
         conn
@@ -276,9 +301,12 @@ ensureTarget conn scope target =
       _ -> pure ()
 
 insertWork :: SQLite.Connection -> Scope -> Conv.Target -> T.Text -> Conv.Author -> Conv.Markdown -> Maybe Store.CommentId -> IO Conv.WorkId
-insertWork conn scope target kind author body cid =
+insertWork conn scope target = insertWorkWith conn scope target noNoteMeta
+
+insertWorkWith :: SQLite.Connection -> Scope -> Conv.Target -> NoteMeta -> T.Text -> Conv.Author -> Conv.Markdown -> Maybe Store.CommentId -> IO Conv.WorkId
+insertWorkWith conn scope target meta kind author body cid =
   SQLite.withTransaction conn $ do
-    ensureTarget conn scope target
+    ensureTarget conn scope target meta
     let
       (tkind, tid) = targetColumns target
     landing <- conversationScope conn scope target
@@ -294,6 +322,10 @@ addPending conn scope target author body = insertWork conn scope target "pending
 
 addAside :: SQLite.Connection -> Scope -> Conv.Target -> Conv.Author -> Conv.Markdown -> IO Conv.WorkId
 addAside conn scope target author body = insertWork conn scope target "aside" author body Nothing
+
+addNote :: SQLite.Connection -> Scope -> Conv.LocalId -> Conv.LineSpan -> Store.Verdict -> NoteMeta -> Conv.Author -> Conv.Markdown -> IO Conv.WorkId
+addNote conn scope lid lineSpan verdict meta author body =
+  insertWorkWith conn scope (Conv.OnLinesOnly lid lineSpan verdict) meta "aside" author body Nothing
 
 -- | At most one proposal per conversation: the next replaces it.
 setProposal :: SQLite.Connection -> Scope -> Conv.Target -> Conv.AgentName -> Conv.Markdown -> IO Conv.WorkId
@@ -359,9 +391,14 @@ recordSubmitted conn repo lid cid =
 {- | A joined note grows to cover the union of its lines and the new
 selection, in file order.
 -}
-growNote :: SQLite.Connection -> T.Text -> Conv.LocalId -> Conv.LineSpan -> IO ()
-growNote conn repo lid lineSpan =
+growNote :: SQLite.Connection -> T.Text -> Conv.LocalId -> Conv.LineSpan -> NoteMeta -> IO ()
+growNote conn repo lid lineSpan meta =
   SQLite.withTransaction conn $ do
+    SQLite.execute
+      conn
+      "UPDATE work_target SET blob_sha = COALESCE(?, blob_sha), branch = COALESCE(?, branch), context_json = ?\
+      \ WHERE repo = ? AND local_id = ?"
+      (fmap Conv.blobShaToText (Conv.spanBlob lineSpan), nmBranch meta, contextJson meta, repo, Conv.localIdToText lid)
     SQLite.execute
       conn
       "DELETE FROM work_target_line WHERE repo = ? AND local_id = ?"

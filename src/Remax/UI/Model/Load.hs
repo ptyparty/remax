@@ -169,7 +169,7 @@ rebuildFV cfg repo fv = do
     sc = Config.cfgSplit cfg
     ws = Config.cfgWhitespace cfg
   let
-    newLs = View.newSideLines fv
+    newLs = Types.bufferNewLines fv
   toks <-
     if Types.fvHighlighted fv
       then tokensFor fv newLs
@@ -316,7 +316,7 @@ ensureCurrentHighlighted = do
         , Types.fvOldToks = oldToks
         , Types.fvHighlighted = True
         }
-    bothSides fv = (,) <$> tokensFor fv (View.newSideLines fv) <*> baseTokens fv
+    bothSides fv = (,) <$> tokensFor fv (Types.bufferNewLines fv) <*> baseTokens fv
   case Types.safeIdx (Types.stFiles st) i of
     Nothing -> pure ()
     Just fv
@@ -328,7 +328,7 @@ ensureCurrentHighlighted = do
       | otherwise -> do
           State.modify (\s -> s {Types.stHighlighting = Just (Types.fvPath fv)})
           let
-            before = View.newSideLines fv
+            before = Types.bufferNewLines fv
             epoch = Types.stEpoch st
             label = "highlighting " <> T.pack (FilePath.takeFileName (Types.fvPath fv))
           Jobs.startJob label (Jobs.withSlot (Types.stWorkSlots st) (bothSides fv)) $ \outcome -> do
@@ -339,7 +339,7 @@ ensureCurrentHighlighted = do
                 (Left err, _) -> Jobs.jobFailed label err
                 (Right toks, Just (j, current))
                   | not (Types.fvHighlighted current)
-                      && View.newSideLines current == before
+                      && Types.bufferNewLines current == before
                       && Types.fvBase current == Types.fvBase fv ->
                       State.modify (Verdict.updateFile j (withTokensOf toks))
                 _ -> pure ()

@@ -33,6 +33,7 @@ module Remax.Git
   , subjectOf
   , FileSource (..)
   , sourceOf
+  , isWorkingTreeMode
   , Writable
   , writable
   , subjectPlace
@@ -51,6 +52,8 @@ module Remax.Git
   , renamesFor
   , RefContent (..)
   , refContent
+  , writeBlob
+  , blobContent
   , looksBinary
   , refExists
   , readFileOr
@@ -109,7 +112,9 @@ module Remax.Git
   , runGit
   ) where
 
+import Control.Exception qualified as Exception
 import Data.ByteString qualified as BS
+import Data.Char qualified as Char
 import Data.List qualified as List
 import Data.Map.Strict qualified as Map
 import Data.Maybe qualified as Maybe
@@ -371,6 +376,9 @@ sourceOf mode =
     Pull pr ReadOnly -> FromRef (prTip pr)
     Pull _ Checkout -> FromWorkingTree
 
+isWorkingTreeMode :: ReviewMode -> Bool
+isWorkingTreeMode mode = sourceOf mode == FromWorkingTree
+
 diffView :: ReviewMode -> ReviewMode
 diffView mode =
   case mode of
@@ -615,17 +623,45 @@ data RefContent = RefBinary | RefText [T.Text]
   deriving (Eq, Show)
 
 refContent :: FilePath -> T.Text -> FilePath -> IO (Maybe RefContent)
-refContent root ref path = do
-  let
-    spec = Process.proc "git" ["-C", root, "show", T.unpack ref ++ ":" ++ path]
-  (bytes, code) <-
-    SysIO.withFile "/dev/null" SysIO.WriteMode $ \devNull -> do
-      (_, mOut, _, ph) <-
-        Process.createProcess
-          spec {Process.std_out = Process.CreatePipe, Process.std_err = Process.UseHandle devNull}
-      out <- maybe (pure BS.empty) BS.hGetContents mOut
-      done <- Process.waitForProcess ph
-      pure (out, done)
+refContent root ref path = gitContent ["-C", root, "show", T.unpack ref ++ ":" ++ path]
+
+blobContent :: FilePath -> T.Text -> IO (Maybe RefContent)
+blobContent root oid = gitContent ["-C", root, "cat-file", "blob", T.unpack oid]
+
+writeBlob :: FilePath -> [T.Text] -> IO (Maybe T.Text)
+writeBlob root ls = do
+  got <- Exception.try (hashObject root (TE.encodeUtf8 (T.unlines ls))) :: IO (Either Exception.IOException (Exit.ExitCode, BS.ByteString))
+  pure $ case got of
+    Right (Exit.ExitSuccess, out) -> objectId (T.strip (TE.decodeUtf8With TEE.lenientDecode out))
+    _ -> Nothing
+
+objectId :: T.Text -> Maybe T.Text
+objectId t =
+  if T.length t `elem` [40, 64] && T.all Char.isHexDigit t
+    then Just t
+    else Nothing
+
+hashObject :: FilePath -> BS.ByteString -> IO (Exit.ExitCode, BS.ByteString)
+hashObject root bytes = gitBytes ["-C", root, "hash-object", "-w", "--stdin"] (Just bytes)
+
+gitBytes :: [String] -> Maybe BS.ByteString -> IO (Exit.ExitCode, BS.ByteString)
+gitBytes args input =
+  SysIO.withFile "/dev/null" SysIO.WriteMode $ \devNull -> do
+    (mIn, mOut, _, ph) <-
+      Process.createProcess
+        (Process.proc "git" args)
+          { Process.std_in = maybe Process.Inherit (const Process.CreatePipe) input
+          , Process.std_out = Process.CreatePipe
+          , Process.std_err = Process.UseHandle devNull
+          }
+    fed <- Exception.try (mapM_ (\(h, bytes) -> BS.hPut h bytes >> SysIO.hClose h) ((,) <$> mIn <*> input)) :: IO (Either Exception.IOException ())
+    out <- maybe (pure BS.empty) BS.hGetContents mOut
+    code <- Process.waitForProcess ph
+    pure (either (const (Exit.ExitFailure 1)) (const code) fed, out)
+
+gitContent :: [String] -> IO (Maybe RefContent)
+gitContent args = do
+  (code, bytes) <- gitBytes args Nothing
   pure $ case code of
     Exit.ExitFailure _ -> Nothing
     Exit.ExitSuccess

@@ -16,6 +16,7 @@ import Database.SQLite.Simple qualified as SQLite
 import GeneratedTest qualified as GeneratedTest
 import Remax.Conversation qualified as Conv
 import Remax.Feedback qualified as Feedback
+import Remax.Git qualified as Git
 import Remax.Json qualified as Json
 import Remax.NoteArchive qualified as NoteArchive
 import Remax.NoteExport qualified as NoteExport
@@ -28,6 +29,7 @@ import System.Environment qualified as Env
 import System.Exit qualified as Exit
 import System.FilePath ((</>))
 import System.Posix.Process qualified as Posix
+import System.Process qualified as Process
 import Test.QuickCheck qualified as QC
 import UnixSocketTest qualified as UnixSocketTest
 
@@ -91,6 +93,7 @@ noteTarget repo i ls =
         , Conv.spanSide = Conv.HeadSide
         , Conv.spanLines = spanLines
         , Conv.spanAt = Nothing
+        , Conv.spanBlob = Nothing
         }
   in
     Conv.OnLinesOnly (Conv.LocalId (noteName repo i)) lineSpan Store.Flagged
@@ -862,6 +865,128 @@ exampleOldStoreMigrates = do
     , Check "migration: old note retires" (Map.null after && Map.keys retired == ["n1"])
     ]
 
+numberedLines :: Int -> [T.Text]
+numberedLines n = [T.pack ("line " <> show i) | i <- [1 .. n]]
+
+contextOf :: [Int] -> [Conv.ContextLine]
+contextOf ns = [Conv.ContextLine i (T.pack ("line " <> show i)) | i <- ns]
+
+spanOn :: [Int] -> Conv.LineSpan
+spanOn ns =
+  Conv.LineSpan
+    { Conv.spanPath = filePath
+    , Conv.spanSide = Conv.HeadSide
+    , Conv.spanLines = NEL.fromList [Conv.SpanLine (Store.LineKey (lineKey n)) n (lineText n) | n <- ns]
+    , Conv.spanAt = Nothing
+    , Conv.spanBlob = Nothing
+    }
+
+exampleContextWindows :: [Check]
+exampleContextWindows =
+  let
+    file = numberedLines 20
+    joined = Conv.joinedContext 8 file Map.empty (spanOn [2]) (spanOn [18])
+    shifted = Conv.joinedContext 1 (["new a", "new b", "new c"] ++ file) (Map.fromList [(Store.LineKey (lineKey 14), 17)]) (spanOn [14]) movedSelection
+    movedSelection = (spanOn [16]) {Conv.spanLines = NEL.fromList [Conv.SpanLine (Store.LineKey (lineKey 16)) 19 (lineText 16)]}
+    wide = replicate 20 (T.replicate 2500 "x")
+    capped = Conv.extractContext 8 wide (Conv.spanLines (spanOn [1]))
+  in
+    [ Check "context: window around 3-4" (Conv.extractContext 8 file (Conv.spanLines (spanOn [3, 4])) == contextOf [1 .. 12])
+    , Check "context: window clamps at the end" (Conv.extractContext 8 file (Conv.spanLines (spanOn [15])) == contextOf [7 .. 20])
+    , Check "context: join covers both spans" (map Conv.slLineNo (NEL.toList (Conv.spanLines (Conv.jsSpan joined))) == [2, 18] && Conv.jsContext joined == contextOf [1 .. 20])
+    , Check "context: a join across sides frames only the note's own side" (Conv.jsContext (Conv.joinedContext 8 file Map.empty (spanOn [2]) (spanOn [18]) {Conv.spanSide = Conv.BaseSide}) == contextOf [1 .. 10])
+    , Check
+        "context: a join moves the note's lines to where they sit now"
+        ( map Conv.slLineNo (NEL.toList (Conv.spanLines (Conv.jsSpan shifted))) == [17, 19]
+            && Conv.jsContext shifted == [Conv.ContextLine (n + 3) (T.pack ("line " <> show n)) | n <- [13 .. 17]]
+        )
+    , Check "context: empty file" (null (Conv.extractContext 8 [] (Conv.spanLines (spanOn [1]))))
+    , Check "context: long lines are cut and the total capped" (map Conv.clLineNo capped == [1 .. 8] && all ((== 2000) . T.length . Conv.clText) capped)
+    ]
+
+jsonField :: T.Text -> T.Text -> Maybe Json.Json
+jsonField key encoded =
+  case Json.decode encoded of
+    Just (Json.JArray [note]) -> Json.field key note
+    _ -> Nothing
+
+exportedMeta :: SQLite.Connection -> T.Text -> NoteExport.Which -> IO [Maybe Json.Json]
+exportedMeta conn repo which = do
+  notes <- exportedIn conn repo which
+  let
+    encoded = NoteExport.notesJson (Map.elems notes)
+  pure (map (\k -> jsonField k encoded) ["branch", "blob", "context"])
+
+exampleNoteMetaSurvivesMigrationGrowthAndArchive :: IO [Check]
+exampleNoteMetaSurvivesMigrationGrowthAndArchive = do
+  stateHome <- Env.lookupEnv "XDG_STATE_HOME"
+  dir <- maybe (pure "") pure stateHome
+  let
+    oldDir = dir </> "old-meta"
+    repo = "/remax-test/meta"
+    clearedRepo = "/remax-test/meta-cleared"
+    clearedLid = Conv.LocalId "meta-cleared-note"
+    lid = Conv.LocalId "meta-note"
+    lineJson n t = Json.JObject [("line_no", Json.JNumber (T.pack (show (n :: Int)))), ("text", Json.JString t)]
+  Directory.createDirectoryIfMissing True (oldDir </> "remax")
+  Env.setEnv "XDG_STATE_HOME" oldDir
+  old <- SQLite.open (oldDir </> "remax" </> "review.db")
+  mapM_
+    (SQLite.execute_ old)
+    [ "CREATE TABLE work_target (repo TEXT NOT NULL, local_id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('new','note')), anchor TEXT NOT NULL CHECK (anchor IN ('lines','pull')), path TEXT NOT NULL, side TEXT NOT NULL, commit_sha TEXT, verdict TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))"
+    , "CREATE TABLE note_archive (archived_id INTEGER PRIMARY KEY AUTOINCREMENT, repo TEXT NOT NULL, note_id TEXT NOT NULL, file TEXT, side TEXT, verdict TEXT, ref TEXT, commit_sha TEXT, created_at TEXT NOT NULL, retired_at TEXT NOT NULL DEFAULT (datetime('now')))"
+    ]
+  SQLite.close old
+  conn <- Store.openStore
+  let
+    blobbed = (spanOn [3]) {Conv.spanBlob = Just (Conv.BlobSha "b10b")}
+    meta = WorkStore.NoteMeta (Just "feature/sc-77") [Conv.ContextLine 3 "three"]
+  Monad.void (WorkStore.addNote conn (scopeOf repo) lid blobbed Store.Flagged meta Conv.Viewer (Conv.Markdown "why"))
+  WorkStore.growNote conn repo lid (spanOn [3, 5]) (WorkStore.NoteMeta Nothing [Conv.ContextLine 3 "three", Conv.ContextLine 5 "five"])
+  own <- WorkStore.loadWork conn (scopeOf repo)
+  open <- exportedMeta conn repo NoteExport.AllNotes
+  Monad.void (WorkStore.addNote conn (scopeOf clearedRepo) clearedLid blobbed Store.Flagged meta Conv.Viewer (Conv.Markdown "why"))
+  WorkStore.growNote conn clearedRepo clearedLid (spanOn [3, 5]) WorkStore.noNoteMeta
+  cleared <- exportedMeta conn clearedRepo NoteExport.AllNotes
+  WorkStore.retireNotes conn archiving repo [lid]
+  retired <- exportedMeta conn repo NoteExport.RetiredOnly
+  SQLite.close conn
+  Env.setEnv "XDG_STATE_HOME" dir
+  let
+    expected =
+      [ Just (Json.JString "feature/sc-77")
+      , Just (Json.JString "b10b")
+      , Just (Json.JArray [lineJson 3 "three", lineJson 5 "five"])
+      ]
+    blobs = [Conv.spanBlob s | Conv.OnLinesOnly _ s _ <- Map.keys (Conv.workItems own)]
+  pure
+    [ Check "meta: blob reads back on the span" (blobs == [Just (Conv.BlobSha "b10b")])
+    , Check "meta: open export after growth" (open == expected)
+    , Check "meta: archived export" (retired == expected)
+    , Check "meta: growth without context clears the old context" (cleared == [Just (Json.JString "feature/sc-77"), Just (Json.JString "b10b"), Just Json.JNull])
+    ]
+
+exampleWriteBlobSkipsCleanFilters :: FilePath -> IO [Check]
+exampleWriteBlobSkipsCleanFilters root = do
+  let
+    repo = root </> "blob-repo"
+    git args = Monad.void (Process.readProcess "git" (["-C", repo] ++ args) "")
+  Directory.createDirectoryIfMissing True repo
+  Env.setEnv "GIT_CONFIG_NOSYSTEM" "1"
+  Env.setEnv "GIT_CONFIG_GLOBAL" "/dev/null"
+  git ["init", "-q"]
+  git ["config", "filter.upper.clean", "tr a-z A-Z"]
+  writeFile (repo </> ".gitattributes") "*.txt filter=upper\n"
+  written <- Git.writeBlob repo ["hello world", "second"]
+  content <- maybe (pure Nothing) (Git.blobContent repo) written
+  missing <- Git.blobContent repo "0123456789abcdef0123456789abcdef01234567"
+  Env.unsetEnv "GIT_CONFIG_NOSYSTEM"
+  Env.unsetEnv "GIT_CONFIG_GLOBAL"
+  pure
+    [ Check "blob: content roundtrips without clean filters" (content == Just (Git.RefText ["hello world", "second"]))
+    , Check "blob: a missing object reads as Nothing" (Maybe.isNothing missing)
+    ]
+
 main :: IO ()
 main = do
   pid <- Posix.getProcessID
@@ -907,6 +1032,9 @@ main = do
             , exampleScopedForgetRetiresOnlyNotesUnderThePath conn
             , exampleExportOrdersByStartAndPostsLast conn
             , exampleOldStoreMigrates
+            , exampleNoteMetaSurvivesMigrationGrowthAndArchive
+            , pure exampleContextWindows
+            , exampleWriteBlobSkipsCleanFilters root
             , exampleBranchStoreOpens
             , exampleReadOnlyOpenTakesNoWriteLock
             ]

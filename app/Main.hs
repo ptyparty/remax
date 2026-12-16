@@ -2088,7 +2088,8 @@ openNote place text = do
           mode <- agentMode conn root Map.empty
           hs <- Hunks.changeSetHunks cfg mode root
           cached <- RemoteCache.readRemote (T.pack root)
-          noted <- Feedback.noteOnLines conn root (fmap RemoteCache.cachedPull cached) hs path (LineRange.lrLines range) text
+          nc <- noteContextFor mode root path
+          noted <- Feedback.noteOnLines conn root (fmap RemoteCache.cachedPull cached) hs nc path (LineRange.lrLines range) text
           case noted of
             Feedback.NoChangedLines -> attempt rest
             Feedback.Noted cid spanLines -> do
@@ -2106,6 +2107,29 @@ openNote place text = do
                     ++ " takes the reviewer there"
                 )
   attempt roots
+
+noteContextFor :: Git.ReviewMode -> FilePath -> T.Text -> IO Feedback.NoteContext
+noteContextFor mode root path = do
+  (mBranch, mTip) <- Git.subjectPlace mode root
+  let
+    recorded = Git.isWorkingTreeMode mode
+  fileLines <- case Git.sourceOf mode of
+    Git.FromWorkingTree -> fmap T.lines (Git.readFileOr "" (root </> T.unpack path))
+    Git.FromRef tip -> do
+      got <- Git.refContent root tip (T.unpack path)
+      pure $ case got of
+        Just (Git.RefText ls) -> ls
+        _ -> []
+  pure
+    Feedback.NoteContext
+      { Feedback.ncHead = fmap fst mTip
+      , Feedback.ncBranch = if recorded then mBranch else Nothing
+      , Feedback.ncFileLines = fileLines
+      , Feedback.ncWriteBlob =
+          if recorded && not (null fileLines)
+            then Git.writeBlob root fileLines
+            else pure Nothing
+      }
 
 -- A comment the agent drafts for the reviewer on a hunk, or new text it
 -- proposes for a conversation; neither reaches GitHub until the

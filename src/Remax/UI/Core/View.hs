@@ -2,8 +2,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 module Remax.UI.Core.View
-  ( newSideLines
-  , lastRestingRow
+  ( lastRestingRow
   , restingPoints
   , declAt
   , isDeclLine
@@ -59,33 +58,14 @@ import Remax.UI.Core.Types qualified as Types
 import Remax.UI.Core.Verdict qualified as Verdict
 import Remax.Zipper qualified as Z
 
--- The new side of the diff, and the buffer every row calculation is
--- measured against. A deleted file has no working copy at all, but its
--- editor buffer still holds the single empty line a text zipper cannot
--- do without. Counting that line would diff it as an added blank and
--- would push every removed row's resting point one line past the end of
--- the buffer, where no cursor can ever reach it — so a deletion that
--- nothing has typed into answers with no lines whatsoever.
-newSideLines :: Types.FileView -> [T.Text]
-newSideLines fv =
-  let
-    ls = Modal.bufferLines (Types.fvEd fv)
-  in
-    case (Types.fvDeleted fv, ls) of
-      (True, [""]) -> []
-      _ -> ls
-
--- length (newSideLines fv), without rebuilding the buffer to count it.
+-- length (bufferNewLines fv), without rebuilding the buffer to count it.
 -- The one case that has to look at content is a single-line buffer,
 -- where looking is free.
 newSideLineCount :: Types.FileView -> Int
 newSideLineCount fv =
-  let
-    n = Modal.bufferLineCount (Types.fvEd fv)
-  in
-    if Types.fvDeleted fv && n == 1 && Modal.bufferLines (Types.fvEd fv) == [""]
-      then 0
-      else n
+  if Types.untouchedDeletion fv
+    then 0
+    else Modal.bufferLineCount (Types.fvEd fv)
 
 -- Where a removed line rests when nothing follows it.
 --

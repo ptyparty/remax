@@ -27,7 +27,6 @@ import Remax.PullPoll qualified as PullPoll
 import Remax.Store qualified as Store
 import Remax.UI.Core.Anchor qualified as Anchor
 import Remax.UI.Core.Types qualified as Types
-import Remax.UI.Core.View qualified as View
 import Remax.WorkStore qualified as WorkStore
 
 scopeFor :: FilePath -> Git.ReviewMode -> WorkStore.Scope
@@ -76,9 +75,9 @@ placeIn root convs fv = do
       case Conv.convAnchor conv of
         Conv.OnLines lineSpan
           | Conv.spanPath lineSpan == path
-          , Just sha <- Conv.spanAt lineSpan ->
+          , Just source <- spanSource lineSpan ->
               case Anchor.survives byKey lineSpan of
-                Anchor.Gone -> Just (sha, map (\l -> (Conv.slLineNo l, T.drop 1 (Conv.slText l))) (NEL.toList (Conv.spanLines lineSpan)))
+                Anchor.Gone -> Just (source, map (\l -> (Conv.slLineNo l, T.drop 1 (Conv.slText l))) (NEL.toList (Conv.spanLines lineSpan)))
                 Anchor.Survives _ -> Nothing
         Conv.OnOutdated out
           | Conv.outPath out == path ->
@@ -87,20 +86,21 @@ placeIn root convs fv = do
                 hunk = filter (not . T.isPrefixOf "@@") (T.lines (Conv.outDiffHunk out))
                 shown = reverse (take (Conv.outLine out - lo + 1) (reverse hunk))
               in
-                Just (Conv.outCommit out, zip [lo ..] (map (T.drop 1) shown))
+                Just (OldSource Nothing (Just (Conv.outCommit out)), zip [lo ..] (map (T.drop 1) shown))
         _ -> Nothing
     candidates = Maybe.mapMaybe (\c -> fmap (\g -> (Conv.convId c, g)) (gone c)) convs
-    current = View.newSideLines fv
-  placed <- mapM (\(cid, (sha, oldLines)) -> fmap (fmap (\n -> (cid, Types.Outdated path n))) (mapOldLines root path current sha oldLines)) candidates
+    current = Types.bufferNewLines fv
+  placed <- mapM (\(cid, (source, oldLines)) -> fmap (fmap (\n -> (cid, Types.Outdated path n))) (mapOldLines root path current source oldLines)) candidates
   pure (Map.fromList (Maybe.catMaybes placed))
 
-{- | The commit's copy of the file is the old side of the diff. Lines
-the commit does not hold, written in a working tree, are put back at
-their numbers first, so the diff can see them leave.
+{- | The note's blob of the buffer, or else the commit's copy of the
+file, is the old side of the diff. Lines that copy does not hold,
+written in a working tree, are put back at their numbers first, so the
+diff can see them leave.
 -}
-mapOldLines :: FilePath -> T.Text -> [T.Text] -> Conv.CommitSha -> [(Int, T.Text)] -> IO (Maybe Int)
-mapOldLines root path current (Conv.CommitSha sha) oldLines = do
-  old <- Git.refContent root sha (T.unpack path)
+mapOldLines :: FilePath -> T.Text -> [T.Text] -> OldSource -> [(Int, T.Text)] -> IO (Maybe Int)
+mapOldLines root path current source oldLines = do
+  old <- oldContent root path source
   pure $ case (old, oldLines) of
     (Just (Git.RefText ls), (firstNo, _) : _) ->
       let
@@ -109,6 +109,30 @@ mapOldLines root path current (Conv.CommitSha sha) oldLines = do
       in
         Just (restingLine (DiffModel.diffRows DiffModel.WhitespaceMatters withLines current) firstNo)
     _ -> Nothing
+
+data OldSource = OldSource
+  { osBlob :: Maybe Conv.BlobSha
+  , osCommit :: Maybe Conv.CommitSha
+  }
+
+spanSource :: Conv.LineSpan -> Maybe OldSource
+spanSource lineSpan =
+  let
+    blob = case Conv.spanSide lineSpan of
+      Conv.HeadSide -> Conv.spanBlob lineSpan
+      Conv.BaseSide -> Nothing
+  in
+    case (blob, Conv.spanAt lineSpan) of
+      (Nothing, Nothing) -> Nothing
+      (b, sha) -> Just (OldSource b sha)
+
+oldContent :: FilePath -> T.Text -> OldSource -> IO (Maybe Git.RefContent)
+oldContent root path source = do
+  fromBlob <- maybe (pure Nothing) (Git.blobContent root . Conv.blobShaToText) (osBlob source)
+  case (fromBlob, osCommit source) of
+    (Just content, _) -> pure (Just content)
+    (Nothing, Just (Conv.CommitSha sha)) -> Git.refContent root sha (T.unpack path)
+    (Nothing, Nothing) -> pure Nothing
 
 {- | The current line an old line answers to: its own when it survived,
 else the first line that follows where it was.

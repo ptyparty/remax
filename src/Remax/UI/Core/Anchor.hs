@@ -8,6 +8,7 @@ module Remax.UI.Core.Anchor
   , conversationsIn
   , survives
   , lineSpanFor
+  , lineNumbersFor
   , numberedLinesFor
   , NumberedLine (..)
   , Survival (..)
@@ -134,11 +135,7 @@ lineSpanFor st fv keys =
     picked = Maybe.mapMaybe (\(i, l) -> fmap (\k -> (i, l, k)) (keyOf l)) indexed
     allRemoved = all (\(_, l, _) -> DiffModel.rMark (locRow l) == '-') picked
     side = if allRemoved then Conv.BaseSide else Conv.HeadSide
-    headNear i = Maybe.listToMaybe (Maybe.mapMaybe (locHead . snd) (drop i indexed ++ reverse (take i indexed)))
-    numberOf i l = case side of
-      Conv.BaseSide -> Maybe.fromMaybe 0 (locBase l)
-      Conv.HeadSide -> Maybe.fromMaybe 0 (Maybe.listToMaybe (Maybe.catMaybes [locHead l, headNear i]))
-    spanLine (i, l, k) = Conv.SpanLine (Store.LineKey k) (numberOf i l) (T.cons (DiffModel.rMark (locRow l)) (DiffModel.rText (locRow l)))
+    spanLine (i, l, k) = Conv.SpanLine (Store.LineKey k) (numberOn indexed side i l) (T.cons (DiffModel.rMark (locRow l)) (DiffModel.rText (locRow l)))
   in
     fmap
       ( \ne ->
@@ -147,9 +144,28 @@ lineSpanFor st fv keys =
             , Conv.spanSide = side
             , Conv.spanLines = ne
             , Conv.spanAt = fmap (Conv.CommitSha . fst) (Types.stHead st)
+            , Conv.spanBlob = Nothing
             }
       )
       (NEL.nonEmpty (map spanLine picked))
+
+lineNumbersFor :: [DiffModel.RowR] -> Conv.Side -> [Store.LineKey] -> Map.Map Store.LineKey Int
+lineNumbersFor rows side keys =
+  let
+    wanted = Set.fromList (map Store.lineKeyToText keys)
+    indexed = zip [0 :: Int ..] (locate rows)
+    numbered (i, l) = map (\k -> (Store.LineKey k, numberOn indexed side i l)) (filter (`Set.member` wanted) (rowKeys (locRow l)))
+  in
+    Map.fromList (concatMap numbered indexed)
+
+numberOn :: [(Int, Located)] -> Conv.Side -> Int -> Located -> Int
+numberOn indexed side i l =
+  let
+    headNear = Maybe.listToMaybe (Maybe.mapMaybe (locHead . snd) (drop i indexed ++ reverse (take i indexed)))
+  in
+    case side of
+      Conv.BaseSide -> Maybe.fromMaybe 0 (locBase l)
+      Conv.HeadSide -> Maybe.fromMaybe 0 (Maybe.listToMaybe (Maybe.catMaybes [locHead l, headNear]))
 
 data NumberedLine = NumberedLine
   { nlMark :: Char

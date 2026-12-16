@@ -49,11 +49,6 @@ noteJson n =
     stateFields = case NoteArchive.noteState n of
       NoteArchive.Open -> [("state", Json.JString "open"), ("retired_at", Json.JNull)]
       NoteArchive.Retired at -> [("state", Json.JString "retired"), ("retired_at", Json.JString at)]
-    lineJson l =
-      Json.JObject
-        [ ("line_no", maybe Json.JNull (Json.JNumber . T.pack . show) (NoteArchive.lineNumber l))
-        , ("text", Json.JString (NoteArchive.lineText l))
-        ]
     postJson p =
       Json.JObject
         [ ("kind", Json.JString (NoteArchive.postKind p))
@@ -70,7 +65,10 @@ noteJson n =
              , ("verdict", optional (NoteArchive.noteVerdict n))
              , ("ref", optional (NoteArchive.noteRef n))
              , ("commit", optional (NoteArchive.noteCommit n))
-             , ("lines", Json.JArray (map lineJson (NoteArchive.noteLines n)))
+             , ("branch", optional (NoteArchive.noteBranch n))
+             , ("blob", optional (NoteArchive.noteBlob n))
+             , ("context", if null (NoteArchive.noteContext n) then Json.JNull else Json.JArray (map NoteArchive.exportedLineJson (NoteArchive.noteContext n)))
+             , ("lines", Json.JArray (map NoteArchive.exportedLineJson (NoteArchive.noteLines n)))
              , ("posts", Json.JArray (map postJson (NoteArchive.notePosts n)))
              ]
       )

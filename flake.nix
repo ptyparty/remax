@@ -17,7 +17,9 @@
         let
           # GHC 9.10, to match the stack resolver.
           haskellPackages = pkgs.haskell.packages.ghc910;
-          remax = haskellPackages.callCabal2nix "remax" (pkgs.lib.cleanSource ./.) { };
+          remax = pkgs.haskell.lib.compose.addTestToolDepends [ pkgs.git ] (
+            haskellPackages.callCabal2nix "remax" (pkgs.lib.cleanSource ./.) { }
+          );
         in
         (pkgs.haskell.lib.compose.justStaticExecutables remax).overrideAttrs (old: {
           # remax setup links skills from the checkout it was built in, which a

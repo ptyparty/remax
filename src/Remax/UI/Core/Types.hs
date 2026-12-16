@@ -70,6 +70,8 @@ module Remax.UI.Core.Types
   , AmendTarget (..)
   , MarkUndo (..)
   , FileView (..)
+  , bufferNewLines
+  , untouchedDeletion
   , OldToks (..)
   , St (..)
   , repoText
@@ -411,6 +413,9 @@ data NotePlan = NotePlan
   , planUndo :: MarkUndo
   , planChoices :: [NoteChoice]
   , planChosen :: Int
+  , planBase :: [T.Text]
+  , planBuffer :: Maybe [T.Text]
+  , planRows :: [DiffModel.RowR]
   }
 
 data NoteChoice
@@ -619,6 +624,23 @@ data FileView = FileView
   , fvPending :: !Int
   , fvMtime :: Maybe Clock.UTCTime
   }
+
+-- The new side of the diff, and the buffer every row calculation is
+-- measured against. A deleted file has no working copy at all, but its
+-- editor buffer still holds the single empty line a text zipper cannot
+-- do without. Counting that line would diff it as an added blank and
+-- would push every removed row's resting point one line past the end of
+-- the buffer, where no cursor can ever reach it — so a deletion that
+-- nothing has typed into answers with no lines whatsoever.
+bufferNewLines :: FileView -> [T.Text]
+bufferNewLines fv =
+  if untouchedDeletion fv
+    then []
+    else Modal.bufferLines (fvEd fv)
+
+untouchedDeletion :: FileView -> Bool
+untouchedDeletion fv =
+  fvDeleted fv && Modal.bufferLineCount (fvEd fv) == 1 && Modal.bufferLines (fvEd fv) == [""]
 
 data OldToks = OldToks
   { otBase :: [T.Text]
